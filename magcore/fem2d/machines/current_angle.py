@@ -21,8 +21,10 @@
   * `max_torque_gamma_sweep` — угол МАКСИМУМА МОМЕНТА для ДАННОГО режима (ток, температура, состояние
     магнита) перебором γ с решением поля: насыщение стали и зубцовые гармоники сдвигают его от
     геометрической оси q на градусы, и сдвиг зависит от режима.
-Не путать с `static_solver.worst_case_gamma_sweep` — это угол ХУДШЕГО ПОЛЯ на магните (минимум маржи к колену),
-то есть другая величина: он лежит около оси −d (максимум размагничивающего тока), а не около оси q.
+Не путать с `static_solver.worst_case_gamma_sweep` — это угол ХУДШЕЙ ЯЧЕЙКИ магнита (минимум маржи к колену),
+то есть другая величина. Он не совпадает ни с осью q, ни с осью −d: худшая ячейка — кромка магнита у краевой
+особенности, и её угол зависит от сетки (12/14, 41 А, 20 °C: ≈352° на сетке по политике, ≈60° на 3 мм).
+Признак оси d — средняя по объёму рабочая точка магнита, а не худшая ячейка.
 """
 from __future__ import annotations
 
@@ -238,6 +240,30 @@ def maximize_periodic(f, *, n_angles: int = 24, xtol: float = 1.0e-3):
     return xs[i], ys[i], np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
 
 
+def retention_on_mesh(geometry: MachineGeometry, retention) -> np.ndarray | None:
+    """
+    Доля сохранённой ремнантности в раскладке общего решателя (по всем ячейкам сетки, вне магнита — 1).
+
+    Принимает None, массив по всем ячейкам сетки или массив по ячейкам магнита (порядок
+    `geometry.mask(Region.MAGNET)`). Размеры различимы всегда: у машины есть ячейки вне магнита.
+    Две раскладки живут в коде рядом (`solve_problem2d` — по сетке, `machine_characteristics` и итог
+    теплового сценария — по магниту), и перепутать их значит молча взять чужие ячейки или упасть на индексе.
+    """
+    if retention is None:
+        return None
+    r = np.asarray(retention, dtype=float).reshape(-1)
+    n_cells = int(geometry.mesh.n_cells)
+    mag = np.where(geometry.mask(Region.MAGNET))[0]
+    if r.size == n_cells:
+        return r
+    if r.size == mag.size:
+        full = np.ones(n_cells, dtype=float)
+        full[mag] = r
+        return full
+    raise ValueError("retention: %d значений — ни по ячейкам сетки (%d), ни по ячейкам магнита (%d)."
+                     % (r.size, n_cells, mag.size))
+
+
 def max_torque_gamma_sweep(
     geometry: MachineGeometry,
     magnet: AnisotropicBHTMagnet,
@@ -260,15 +286,19 @@ def max_torque_gamma_sweep(
     поля и уточнение Брентом до `xtol` [рад]. Момент — `torque_arkkio` по кольцу зазора (как
     `MachineScenario.torque`: на тело внутри зазора, у аутраннера — статор; максимум этого момента и
     есть рабочая ось q кода). Параметры режима — как у `static_solver.worst_case_gamma_sweep`; `retention` —
-    состояние магнита после прежних нагружений (None — новый).
+    состояние магнита после прежних нагружений (None — новый): доля ремнантности либо по ВСЕМ ячейкам сетки
+    (как у `solve_problem2d`), либо только по ячейкам магнита в порядке `geometry.mask(Region.MAGNET)` (как у
+    `machine_characteristics` и `MachineThermalDemagResult.retention`) — вторая раскладка разворачивается в первую.
+    Магнит при этом живёт по закону ветви с памятью r (общий решатель), а не замороженным источником.
 
-    Это НЕ угол худшего поля: для размагничивания — `worst_case_gamma_sweep` (около оси −d).
+    Это НЕ угол худшей ячейки: для размагничивания — `worst_case_gamma_sweep` (другая величина, см. шапку).
     Несошедшееся решение в любой точке перебора — `ConvergenceError` (момент из него не число).
     """
     if i_peak == 0.0 or turns_per_slot == 0.0:
         raise ValueError("без тока у момента нет зависимости от γ — нужен i_peak ≠ 0 и turns_per_slot ≠ 0.")
     p = geometry.params
     axes = current_angle_axes(geometry, layout)
+    retention = retention_on_mesh(geometry, retention)
 
     def torque_at(g: float) -> float:
         jz = winding_current_density(geometry, layout, i_peak=i_peak, gamma_elec=g,

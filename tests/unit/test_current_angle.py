@@ -255,8 +255,8 @@ def test_negative_old_worst_case_d_label_is_magnetizing(paper_machine, paper_max
     """
     γ = 0 («worst-case d, чисто размагничивающий» в прежнем `scenario_paper1.GAMMA_ELEC`) — ток в основном
     НАМАГНИЧИВАЮЩИЙ: средняя рабочая точка магнита ВЫШЕ, чем на холостом ходу. Настоящая ось −d — ниже.
-    (Признак оси d — средняя по объёму H_op, а не худшая ячейка: та сидит на кромке магнита и сильнее
-    всего реагирует на поперечную, q-составляющую тока — см. следующий тест.)
+    (Признак оси d — средняя по объёму H_op, а не худшая ячейка: та сидит на кромке магнита, у краевой
+    особенности, и её угол зависит от сетки — см. следующий тест.)
     """
     g, magnet, steel, layout = paper_machine
     d_frac, _ = paper_max.axes.dq_fractions(0.0)
@@ -277,8 +277,9 @@ def test_negative_old_worst_case_d_label_is_magnetizing(paper_machine, paper_max
 def test_max_torque_angle_is_not_worst_field_angle(paper_machine, paper_max):
     """
     Угол максимума момента и угол худшей ячейки (`worst_case_gamma_sweep`) — разные величины. Худшая ячейка —
-    кромка магнита; при длительном токе её сильнее всего давит ток по оси −q (поперечное поле), то есть
-    угол худшей ячейки не совпадает ни с осью −d, ни с осью максимума момента — подменять одно другим нельзя.
+    кромка магнита у краевой особенности, её угол зависит от сетки (здесь, 3 мм, — около 60°; на сетке по
+    политике — около 352°) и не совпадает ни с осью −d, ни с осью максимума момента — подменять одно другим
+    нельзя.
     """
     from magcore.fem2d.machines import worst_case_gamma_sweep
 
@@ -290,6 +291,43 @@ def test_max_torque_angle_is_not_worst_field_angle(paper_machine, paper_max):
     # при угле максимума момента худшая ячейка нагружена слабее, чем при угле худшей ячейки (по построению)
     k = int(np.argmin(np.abs([angle_difference(x, paper_max.gamma) for x in gammas])))
     assert margins[k] > margins.min()
+
+
+def test_retention_on_mesh_accepts_both_layouts(paper_machine):
+    """Доля r по ячейкам магнита (как у `machine_characteristics`) разворачивается в раскладку сетки."""
+    from magcore.fem2d.machines.current_angle import retention_on_mesh
+    from magcore.fem2d.machines.pmsm_outrunner import Region
+
+    g = paper_machine[0]
+    mag = np.where(g.mask(Region.MAGNET))[0]
+    r_mag = np.linspace(0.5, 1.0, mag.size)
+    full = retention_on_mesh(g, r_mag)
+    assert full.shape == (g.mesh.n_cells,)
+    assert np.array_equal(full[mag], r_mag)
+    assert np.all(np.delete(full, mag) == 1.0)                   # вне магнита памяти нет
+    assert retention_on_mesh(g, full) is not None and np.array_equal(retention_on_mesh(g, full), full)
+    assert retention_on_mesh(g, None) is None
+    with pytest.raises(ValueError):
+        retention_on_mesh(g, np.ones(mag.size + 1))
+
+
+def test_finder_with_damaged_magnet_layouts_agree_and_torque_drops(paper_machine, paper_max):
+    """
+    Состояние магнита в любой из двух раскладок даёт один и тот же поиск (до 2026-11-19 раскладка по магниту —
+    как её передаёт `performance_paper1` — падала на индексе); повреждённый магнит даёт меньший максимум момента.
+    """
+    from magcore.fem2d.machines.current_angle import max_torque_gamma_sweep, retention_on_mesh
+    from magcore.fem2d.machines.pmsm_outrunner import Region
+
+    g, magnet, steel, layout = paper_machine
+    n_mag = int(np.count_nonzero(g.mask(Region.MAGNET)))
+    r_mag = np.full(n_mag, 0.9)
+    kw = dict(i_peak=I_CONT, turns_per_slot=7.0, T=20.0, n_angles=8, xtol=0.0)
+    a = max_torque_gamma_sweep(g, magnet, steel, layout, retention=r_mag, **kw)
+    b = max_torque_gamma_sweep(g, magnet, steel, layout, retention=retention_on_mesh(g, r_mag), **kw)
+    assert np.array_equal(a.torques, b.torques)
+    assert a.gamma == b.gamma
+    assert 0.0 < a.torque < paper_max.torque                     # 10 % ремнантности сняты — момента меньше
 
 
 def test_finder_rejects_zero_current(paper_machine):
