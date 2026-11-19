@@ -1,7 +1,8 @@
 """
 P-B7 — B-full харвест Статьи 1: собранный пред-регистрированный сценарий (scenario_paper1)
 со ВСЕЙ физикой (дифф. ГУ статор→рама, Тейлор-зазор, core_losses = сталь+магнит+ротор),
-worst-case d-ось, горячая среда. Режимы: MODE='smoke' (быстрая проверка сборки) / 'full' (свип).
+рабочая точка — угол тока максимального момента (ищется для каждой точки, Л-126), горячая среда.
+Режимы: MODE='smoke' (быстрая проверка сборки) / 'map' (карта) / 'full' (свип).
 
 Запуск:  PYTHONPATH=<repo> python docs/papers/experiments/harvest_bfull.py [smoke|map|full] [steel10|m270] [--picard]
 Выход:   docs/papers/experiments/output_bfull/
@@ -66,11 +67,15 @@ def _magnet(material):
     return (n42sh_magnet if material == "ndfeb" else sm2co17_magnet)((1.0, 0.0, 0.0))
 
 
-def run_point(material, i_peak, T_amb, gamma_elec):
+def run_point(material, i_peak, T_amb):
+    """Транзиент одной точки карты; рабочий угол тока — максимум момента при этом токе и T_среды (Л-126).
+    Возвращает (результат, `MaxTorqueAngle`)."""
     # магнит и зазор — мельчайшая сетка (политика cfg.critical_mesh, уровень по сходимости)
     params = OutrunnerPMSMParams(n_slots=12, n_poles=14, mesh_size=CONF["mesh"],
                                  mesh_size_by_region=cfg.critical_mesh())
     sc = machine_scenario(params, _magnet(material), cfg.STEEL_KINDS[STEEL_KIND]["curve"]())
+    op = cfg.max_torque_gamma(sc, i_peak=i_peak, T=T_amb)     # магнит в начале транзиента: T_среды, цел
+    gamma_elec = op.gamma
     # Л-34: mech_span=None — наименьший верный пролёт ротора под нагрузкой (у 12/14 — 60°) с той же плотностью
     # выборки, loss_np положений на зубцовое деление; в режиме full — полный оборот
     span, n_rotor = ((CONF["mech_span"], CONF["loss_np"]) if CONF["mech_span"] is not None else
@@ -85,7 +90,7 @@ def run_point(material, i_peak, T_amb, gamma_elec):
         magnet_seg_width=magnet_segment_width(params, cfg.N_SEG),
         loss_mech_span=span, loss_n_positions=CONF["loss_np"], loss_rotor_n_positions=n_rotor,
         method=METHOD, **cfg.steel_loss_kwargs(STEEL_KIND),
-    )
+    ), op
 
 
 def energy_balance_err(tr):
@@ -121,7 +126,8 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     log("=" * 78)
-    log("P-B7 B-full харвест [MODE=%s, магнитопровод=%s%s, магн. задача: %s]: outrunner 12/14, рабочая точка q-оси"
+    log("P-B7 B-full харвест [MODE=%s, магнитопровод=%s%s, магн. задача: %s]: outrunner 12/14, рабочая точка —"
+        " максимум момента"
         % (MODE, STEEL_KIND, ", ротор МАССИВНЫЙ" if cfg.STEEL_KINDS[STEEL_KIND]["rotor_solid"]
            else ", ротор шихтованный", METHOD))
     log("  сетка=%.4f (магнит/зазор %.4f/%.4f) dt=%.2f n_steps=%d loss_np=%d"
@@ -133,7 +139,8 @@ def main():
     log("=" * 78)
     report = {"mode": MODE, "steel_kind": STEEL_KIND, "method": METHOD,
               "conf": {k: (v if not isinstance(v, float) else round(v, 5))
-                       for k, v in CONF.items()}, "ndfeb": [], "smco": []}
+                       for k, v in CONF.items()}, "ndfeb": [], "smco": [],
+              "op_gamma": "максимум момента для каждой точки (cfg.max_torque_gamma, Л-126)"}
 
     # V — порог разгона s_crit (быстро, независимо от сценария)
     params = OutrunnerPMSMParams(n_slots=12, n_poles=14, mesh_size=CONF["mesh"],
@@ -145,14 +152,13 @@ def main():
     report["s_crit"] = s_crit
     log("V. s_crit=%.4g" % s_crit)
 
-    # РАБОЧАЯ ТОЧКА: демаг И момент считаем на ОДНОЙ q-оси (MTPA, γ=90°) — согласованно и без
-    # подгонки. Демаг здесь ТЕМПЕРАТУРНЫЙ (реальная работа греет магнит), а не полевой. Прежние
-    # варианты сняты: γ=0 был мислейбл (намагничивающий), «худший по мгновенному полю» γ грел
-    # магнит МЕНЬШЕ (демаг температурный) — оба несогласованы с моментом (решение 2026-08-26).
+    # РАБОЧАЯ ТОЧКА: демаг И момент считаем на ОДНОЙ оси q — угле максимума момента (решение 2026-08-26:
+    # демаг здесь ТЕМПЕРАТУРНЫЙ, реальная работа греет магнит; «худший по мгновенному полю» γ и γ = 0 —
+    # несогласованы с моментом). ⚠ До 2026-11-19 здесь стояло γ = 90° с подписью «q-ось, MTPA»: γ кода — от
+    # оси фазы A, у 12/14 это 0,87 тока по −q и 0,5 тока по −d (РАЗМАГНИЧИВАЮЩЕГО), момент 84 % максимума
+    # (Л-126). Теперь угол ищется для каждой точки (`cfg.max_torque_gamma`) и пишется в сводку.
     # cfg.worst_case_gamma оставлена дремать для будущего раздела «авария/field-weakening».
-    op_gamma = math.pi / 2.0
-    report["op_gamma_deg"] = math.degrees(op_gamma)
-    log("V. рабочая точка γ = %.0f° (q-ось, MTPA; демаг и момент согласованы)" % math.degrees(op_gamma))
+    log("V. рабочая точка — угол максимума момента, ищется для каждой точки (ток, T_среды; Л-126)")
 
     # свип: среда × ток × материал (в smoke/full — одна среда)
     n_pt = len(CONF["ambients"]) * len(CONF["currents"]) * 2
@@ -162,7 +168,11 @@ def main():
             for tag, key in (("NdFeB", "ndfeb"), ("SmCo", "smco")):
                 t = time.time()
                 try:
-                    s = summarize(run_point(key, ip, Ta, op_gamma))
+                    res, op = run_point(key, ip, Ta)
+                    s = summarize(res)
+                    s["op_gamma_deg"] = math.degrees(op.gamma)
+                    s["op_torque0"] = float(op.torque)
+                    s["op_shift_from_geometric_q_deg"] = math.degrees(op.shift_from_geometric_q)
                 except Exception as e:      # перегрев за предел модели магнита = результат, не сбой
                     s = dict(error=str(e)[:160], T_magnet_max=float("nan"), ke_drop=float("nan"),
                              ret_min=float("nan"), survived=False, runaway=True, cascade=False,
@@ -172,11 +182,11 @@ def main():
                 s["T_amb"] = Ta
                 report[key].append(s)
                 done += 1
-                log("  [%2d/%d] %-5s T_ср=%3.0f i=%3.0f: T_mag=%6.1f  K_e-drop=%6.2f%%  ret_min=%.3f"
+                log("  [%2d/%d] %-5s T_ср=%3.0f i=%3.0f γ=%5.1f°: T_mag=%6.1f  K_e-drop=%6.2f%%  ret_min=%.3f"
                     "  surv=%s run=%s casc=%s не_сошлась=%s  eb=%.0e  [%.0fs]"
-                    % (done, n_pt, tag, Ta, ip, s["T_magnet_max"], 100 * s["ke_drop"], s["ret_min"],
-                       s["survived"], s["runaway"], s["cascade"], s.get("em_failed"), s["eb_err"],
-                       time.time() - t))
+                    % (done, n_pt, tag, Ta, ip, s.get("op_gamma_deg", float("nan")), s["T_magnet_max"],
+                       100 * s["ke_drop"], s["ret_min"], s["survived"], s["runaway"], s["cascade"],
+                       s.get("em_failed"), s["eb_err"], time.time() - t))
         (OUT / ("summary_%s_%s%s.json" % (MODE, STEEL_KIND, SUFFIX))).write_text(   # промежуточное по строкам
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 

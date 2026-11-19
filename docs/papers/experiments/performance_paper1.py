@@ -48,6 +48,10 @@ OUT = Path(__file__).resolve().parent / "output_bfull"
 MESH = 0.004
 OMEGA = 2.0 * math.pi * cfg.N_OPER / 60.0        # рад/с при рабочей скорости
 MAGNET_DENSITY = {"ndfeb": 7600.0, "smco": 8400.0}
+# Ток карты, по которому строится вердикт: длительный режим (12 А/мм² → 41,0 А при 7 вит./паз), как в
+# `harvest_bfull.MAP_CURRENTS[0]`. Прежде здесь стояло сравнение с 40,0 А — током карт до аудита 2026-09-03;
+# с картами на токах из плотности тока (41,0 / 61,5 / 82,0 / 102,5 А) не выбиралась ни одна точка.
+I_SEL = round(cfg.current_for_density(cfg.LOAD_REGIMES["continuous"][0]), 1)
 
 
 def _scenario(material):
@@ -61,18 +65,24 @@ def _scenario(material):
 def perf_at_state(sc, material, *, T_magnet, ratio, i_peak, T_winding, loss_w_per_m):
     """Абсолютные показатели при заданном состоянии магнита (T + равномерная ремнантность)."""
     n_mag = int(np.count_nonzero(sc.geometry.mask(Region.MAGNET)))
+    retention = np.full(n_mag, float(ratio))
+    # Угол тока — максимум момента ПРИ ЭТОМ состоянии магнита (T, повреждение), Л-126. До 2026-11-19 стояло
+    # γ = π/2 «q-ось» и брался модуль момента: у 12/14 это 0,87 тока по −q и 0,5 по −d — момент 84 % максимума.
+    op = cfg.max_torque_gamma(sc, i_peak=i_peak, T=T_magnet, retention=retention)
     ch = machine_characteristics(
-        sc, i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=math.pi / 2,  # q-ось: момент
-        T=T_magnet, retention=np.full(n_mag, float(ratio)),
+        sc, i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=op.gamma,
+        T=T_magnet, retention=retention,
         magnet_density=MAGNET_DENSITY[material], relaxation=0.1, max_iter=300,
     )
-    torque = abs(ch.torque)
+    torque = float(ch.torque)
+    if not torque > 0.0:
+        raise RuntimeError("момент в найденной рабочей точке не положителен (%.4g Н·м) — ось q не найдена" % torque)
     p_out = torque * OMEGA
     p_loss = float(loss_w_per_m) * sc.geometry.params.axial_length      # [Вт/м]→[Вт]
     eff = p_out / (p_out + p_loss) if (p_out + p_loss) > 0 else 0.0
     R = phase_resistance(sc.geometry, turns_per_slot=cfg.TURNS_PER_SLOT,
                          slot_fill=cfg.SLOT_FILL, T=T_winding)
-    return dict(torque=torque, K_t=ch.torque_constant, K_e=ch.emf_constant,
+    return dict(gamma_deg=math.degrees(op.gamma), torque=torque, K_t=ch.torque_constant, K_e=ch.emf_constant,
                 flux=ch.flux_linkage, p_out=p_out, p_loss=p_loss, efficiency=eff,
                 R_phase=R, magnet_mass=ch.magnet_mass, converged=ch.converged)
 
@@ -84,7 +94,8 @@ def main():
         path = alt if alt.exists() else path
     R = json.loads(path.read_text(encoding="utf-8"))
     print("=" * 100)
-    print("АБСОЛЮТНЫЕ ПОКАЗАТЕЛИ (магнитопровод=%s, ток=40 А, n=%.0f об/мин, ось q)" % (KIND, cfg.N_OPER))
+    print("АБСОЛЮТНЫЕ ПОКАЗАТЕЛИ (магнитопровод=%s, ток=%.1f А, n=%.0f об/мин, угол — максимум момента)"
+          % (KIND, I_SEL, cfg.N_OPER))
     print("Вердикт материала решается МОМЕНТОМ/КПД/ТЯГОЙ, а не долей ячеек за коленом")
     print("=" * 100)
 
@@ -94,7 +105,7 @@ def main():
     print("%-5s | %-32s | %-32s |" % ("", "M[Н·м] КПД[%] P[Вт] тяга", "M[Н·м] КПД[%] P[Вт] тяга"))
     print("-" * 100)
     for a, b in zip(R["ndfeb"], R["smco"]):
-        if a["i_peak"] != 40.0:
+        if abs(a["i_peak"] - I_SEL) > 0.05:
             continue
         res = {}
         for tag, rec in (("ndfeb", a), ("smco", b)):

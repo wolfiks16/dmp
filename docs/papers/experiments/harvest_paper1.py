@@ -53,7 +53,8 @@ from magcore.fem2d.spaces import LagrangeP1Space2D
 MESH = 0.0030
 TURNS = 20.0
 SLOT_FILL = 0.45
-GAMMA = 0.0                      # worst-case d-ось (чисто размагничивающий ток)
+GAMMA = 0.0                      # ⚠ подписано «worst-case d-ось», на деле на 30° от оси +d — НАМАГНИЧИВАЮЩИЙ ток
+                                 # (Л-126); сбор устаревший (`--legacy`), значение не трогается
 
 T_AMB = 40.0                    # тёплый отсек БПЛА
 H_CONV = 50.0                   # слабый обдув (зависание/набор)

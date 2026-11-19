@@ -9,12 +9,17 @@
 Метод: по одному параметру за раз (OAT) вокруг базы. Для каждого — T магнита, падение K_e,
 ret_min, исход. Плюс контроль SmCo в самом жёстком варианте (должен остаться цел).
 
+Угол тока — та же рабочая точка, что в карте B-full: максимум момента для тока и среды (Л-126). До 2026-11-19
+здесь стоял `cfg.GAMMA_ELEC = 0` с подписью «worst-case d» — у 12/14 это на 30° от оси +d, то есть ток в
+основном НАМАГНИЧИВАЮЩИЙ; база «критическая точка карты» при этом считалась не в той точке, что карта.
+
 Запуск:  PYTHONPATH=<repo> python docs/papers/experiments/sensitivity_paper1.py [--picard]
 Выход:   docs/papers/experiments/output_bfull/sensitivity.json
 """
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -75,11 +80,12 @@ def run_case(material="ndfeb", *, k_hyst=B_KH, mu_r=B_MUR, h_out=B_HOUT, rho=B_R
     # Л-34: под нагрузкой пролёт свипа ротора — период картины токов пазов (у 12/14 — 60°), 12 положений на зубцовое деление
     span, n_rotor = minimal_rotor_sweep(params, loaded=True, positions_per_tooth_pitch=LOSS_NP)
     # коэффициенты Штейнмеца: k_eddy ВЫВОДИТСЯ из ρ и толщины листа (физика), k_hyst — варьируем
+    gamma = cfg.max_torque_gamma(sc, i_peak=i_peak, T=T_amb).gamma       # угол от параметров потерь не зависит
     cf = SteinmetzCoefficients.from_lamination(
         k_hyst=k_hyst, alpha=STEEL10_ALPHA_LIT, thickness=cfg.LAMINATION_THICKNESS,
         resistivity=rho, density=STEEL10_DENSITY)
     res = run_machine_thermal_demag(
-        sc, i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=cfg.GAMMA_ELEC,
+        sc, i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=gamma,
         slot_fill=cfg.SLOT_FILL, h=h_out, T_amb=T_amb, h_in=cfg.H_IN, T_frame=T_amb,
         dt=DT, n_steps=N_STEPS, thermal=cfg.build_thermal_props(material, cfg.N_OPER, "steel10"),
         T0=T_amb, T_cap=cfg.T_CAP, steady_tol=cfg.STEADY_TOL, max_substeps=SUBSTEPS,
@@ -90,7 +96,8 @@ def run_case(material="ndfeb", *, k_hyst=B_KH, mu_r=B_MUR, h_out=B_HOUT, rho=B_R
         steinmetz=cf, rotor_solid=True, sigma_rotor=1.0 / rho, rotor_mu_r=mu_r, method=METHOD,
     )
     tr = res.transient
-    return dict(T_magnet=float(res.T_magnet_max), ke_drop=float(res.torque_constant_drop),
+    return dict(gamma_deg=math.degrees(gamma),
+                T_magnet=float(res.T_magnet_max), ke_drop=float(res.torque_constant_drop),
                 ret_min=float(res.retention.min()), survived=bool(res.survived),
                 runaway=bool(tr.runaway), cascade=bool(tr.magnet_cascade),
                 em_failed=bool(tr.em_failed), stop=str(tr.stop_reason))

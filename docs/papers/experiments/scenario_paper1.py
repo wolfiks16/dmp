@@ -85,7 +85,10 @@ F_ELEC = N_OPER / 60.0 * P_POLE_PAIRS  # ≈816.7 Гц
 # ============================================================ 2. ГЕОМЕТРИЯ (дефолт 12/14, согласовано)
 GEOM = OutrunnerPMSMParams(n_slots=12, n_poles=N_POLES, mesh_size=0.0030)
 SLOT_FILL = 0.45
-GAMMA_ELEC = 0.0              # worst-case d-ось (чисто размагничивающий) [решение Sergey, режим A]
+# УГОЛ ТОКА не задаётся константой (Л-11, Л-126). Прежде здесь стояло GAMMA_ELEC = 0 «worst-case d-ось
+# (чисто размагничивающий)», но γ кода отсчитывается от оси ФАЗЫ A: у 12/14 при rotor_angle = 0 ось +d —
+# γ = 330°, −d — 150°, максимум момента — ≈240°. γ = 0 был на 30° от оси +d, то есть ток в основном
+# НАМАГНИЧИВАЛ. Рабочая точка всех сборов — угол максимума момента для режима: `max_torque_gamma` ниже.
 
 # --- ОБМОТКА: витки заданы ПОТОЛКОМ ШИНЫ, а не «на глаз» (правка аудита) ------------------
 # Измерено на сходившейся сетке (магнит+зазор 0,5 мм): K_e = 0,002493 В·с/рад НА ВИТОК.
@@ -331,11 +334,13 @@ def worst_case_gamma(scenario, *, i_peak: float, turns_per_slot: float = TURNS_P
     выравнивания ротора: тот, при котором рабочая точка магнита уходит глубже всего во 2-й
     квадрант (минимум H_op — самое отрицательное поле на магните).
 
-    ⚠ Заменяет прежний ХАРДКОД γ=0. Для реального выравнивания (12/14, rotor_angle=0) d-ось НЕ
-    на 0°, а ~160–180°; γ=0 оказался НАМАГНИЧИВАЮЩИМ (не worst-case) — расчёт был неконсервативен
-    по полю (проверено развёрткой probe_gamma). Это свойство ГЕОМЕТРИИ (слабо зависит от i,T) —
-    считается ОДИН раз на прогон и применяется ко всем точкам (§12: одинаковые условия обоим
-    материалам; берём худший угол именно по МАГНИТУ, а не по удобству).
+    ⚠ Заменяет прежний ХАРДКОД γ=0. Для реального выравнивания (12/14, rotor_angle=0) ось −d (чисто
+    размагничивающий ток) — 150° (`machines.current_angle.current_angle_axes`), γ=0 — на 30° от оси +d, то есть
+    ток НАМАГНИЧИВАЮЩИЙ. Это свойство ГЕОМЕТРИИ (слабо зависит от i,T) — считается ОДИН раз на прогон и
+    применяется ко всем точкам (§12: одинаковые условия обоим материалам; берём худший угол именно по МАГНИТУ).
+    ⚠ Это угол худшей ЯЧЕЙКИ (минимум H_op у кромки магнита), а не ось −d: при длительном токе 41 А, 20 °C
+    худшая ячейка — при γ ≈ 60° (ось −q, поперечное поле давит кромку), см. tests/unit/test_current_angle.py.
+    Рабочая точка сборов — `max_torque_gamma` (Л-126); эти два угла не подменять друг другом.
     """
     import math
 
@@ -357,6 +362,26 @@ def worst_case_gamma(scenario, *, i_peak: float, turns_per_slot: float = TURNS_P
         if H < best_H:
             best_H, best_g = H, g
     return best_g % (2.0 * math.pi)
+
+def max_torque_gamma(scenario, *, i_peak: float, turns_per_slot: float = TURNS_PER_SLOT,
+                     T: float = 20.0, retention=None, n_angles: int = 12):
+    """
+    РАБОЧАЯ ТОЧКА сборов: угол тока γ максимального момента для ДАННОГО режима (ток, температура магнита,
+    его состояние) — перебор γ с решением поля (`machines.current_angle.max_torque_gamma_sweep`, Л-126).
+    Возвращает `MaxTorqueAngle`: `.gamma` [рад], `.torque` [Н·м], `.axes` (оси d/q из геометрии),
+    `.shift_from_geometric_q` (сдвиг от геометрической оси q из-за насыщения).
+
+    ⚠ Заменяет прежнюю подстановку γ = π/2 «ось q, MTPA»: у 12/14 при rotor_angle = 0 это 0,87 тока по оси
+    −q и 0,5 тока по оси −d (размагничивающего), момент −0,91 Н·м против +1,08 при 41 А. Сдвиг максимума от
+    геометрической оси q с режимом мал (12…50 А/мм², 20…150 °C: 0,1…2,5°), но ищется, а не подставляется.
+    Не путать с `worst_case_gamma` — это угол худшей ЯЧЕЙКИ магнита, другая величина.
+    """
+    from magcore.fem2d.machines.current_angle import max_torque_gamma_sweep
+
+    return max_torque_gamma_sweep(
+        scenario.geometry, scenario.magnet, scenario.steel, scenario.layout, i_peak=i_peak,
+        turns_per_slot=turns_per_slot, T=T, retention=retention, n_angles=n_angles, max_iter=300)
+
 
 def validate_design(verbose: bool = True) -> VerificationReport:
     """
@@ -387,10 +412,8 @@ def validate_design(verbose: bool = True) -> VerificationReport:
     a_cont = linear_current_density(i_cont)
     # ⚠ Угол максимального момента ИЩЕТСЯ, а не берётся как π/2: при данном выравнивании
     #   ротора (12/14, rotor_angle=0) q-ось не на 90° — подстановка π/2 даёт момент
-    #   ОТРИЦАТЕЛЬНЫЙ. Та же ловушка уже была с γ=0 для d-оси (см. worst_case_gamma).
-    torque = max(sc.torque(sc.solve(T=20.0, i_peak=i_cont, gamma_elec=2.0 * math.pi * k / 12,
-                                    turns_per_slot=TURNS_PER_SLOT, max_iter=300))
-                 for k in range(12))
+    #   ОТРИЦАТЕЛЬНЫЙ (Л-11, Л-126). Прежде — максимум по 12 углам через 30° без уточнения.
+    torque = max_torque_gamma(sc, i_peak=i_cont, T=20.0).torque
     v_gap = math.pi * (0.5 * (GEOM.R_s_out + GEOM.R_mag_in)) ** 2 * GEOM.axial_length
     sigma = torque / (2.0 * v_gap)
 
@@ -470,7 +493,8 @@ def _summary() -> str:
            KE_PER_TURN_MEASURED,
            max_speed_rpm(KE_PER_TURN_MEASURED * TURNS_PER_SLOT, U_DC_NOM, MODULATION)),
         "  рабочая n=%.0f → f_эл=%.1f Гц; модуляция %s" % (N_OPER, F_ELEC, MODULATION),
-        "ГЕОМ: outrunner 12/14, N=%.0f вит., k_зап=%.2f, γ=0 (worst-case d)" % (TURNS_PER_SLOT, SLOT_FILL),
+        "ГЕОМ: outrunner 12/14, N=%.0f вит., k_зап=%.2f, угол тока — максимум момента (ищется, Л-126)"
+        % (TURNS_PER_SLOT, SLOT_FILL),
         "РЕЖИМЫ (по плотности тока): " + "; ".join(
             "%s %.0f А/мм²%s" % (k, v[0], "" if v[1] is None else " (≤%.0f с)" % v[1])
             for k, v in LOAD_REGIMES.items()),
