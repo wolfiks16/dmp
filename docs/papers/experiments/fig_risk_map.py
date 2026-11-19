@@ -25,7 +25,8 @@ fig_risk_map.png / _slide.png). Пересчёт 2026-10-13 на текущем 
 Выход: figs/fig_risk_map.png (статья), figs/fig_risk_map_slide.png (доклад),
        figs/risk_map_data.npz (данные расчёта).
 Запуск: python docs/papers/experiments/fig_risk_map.py            (~4 мин, полный счёт)
-        python docs/papers/experiments/fig_risk_map.py --cached   (мгновенно, из npz)
+        python docs/papers/experiments/fig_risk_map.py --cached   (из npz; сверка падения ЭДС-пост.
+                                     прогонкой ротора, Л-125, — минуты, если её ещё нет в risk_map_kecheck_*.json)
         ... --picard   — магнитная задача эталоном-Пикаром (сверка, выходы с суффиксом _picard)
 """
 from __future__ import annotations
@@ -51,7 +52,10 @@ from magcore.domain.magnet_model import n42sh_magnet                       # noq
 from magcore.fem2d.machines.magnet_loss import magnet_segment_width, minimal_rotor_sweep        # noqa: E402
 from magcore.fem2d.machines.pmsm_outrunner import OutrunnerPMSMParams, Region  # noqa: E402
 from magcore.fem2d.machines.scenario import machine_scenario               # noqa: E402
-from magcore.fem2d.machines.thermal_scenario import run_machine_thermal_demag  # noqa: E402
+from magcore.fem2d.machines.thermal_scenario import (  # noqa: E402
+    magnet_fundamental_ratio,
+    run_machine_thermal_demag,
+)
 
 plt.rcParams["font.family"] = "DejaVu Sans"
 DARK = "#1F2A38"; HEAT = "#E1442F"; STEEL = "#2E6C99"
@@ -90,6 +94,9 @@ BG = {int(Region.AIR_GAP): "#FAFCFD", int(Region.STATOR_YOKE): "#DBE3EA",
       int(Region.ROTOR_YOKE): "#D2DAE3"}
 RISK_CMAP = mcolors.LinearSegmentedColormap.from_list("risk", [HEAT, AMBER, GREEN])
 NPZ = HERE / "figs" / ("risk_map_data_%s%s.npz" % (LEVEL, SUFFIX))
+# Падение ЭДС-постоянной из подписи — прокси; рядом честная прогонка ротора по тому же повреждению (Л-125). Отдельный
+# файл: сверка пересчитывается без нового связанного расчёта, а без неё уровень в статью не продвигается (--promote).
+KE_CHECK = HERE / "figs" / ("risk_map_kecheck_%s%s.json" % (LEVEL, SUFFIX))
 
 
 def build_scenario():
@@ -240,6 +247,28 @@ def draw(ax, sc, ret, f=1.0):
     return pc
 
 
+def ke_cross_check(sc, ret, T_mag, ke_drop):
+    """
+    Падение ЭДС-постоянной из подписи (прокси) против честной прогонки ротора по тому же повреждению (Л-125). Сверка
+    берётся из KE_CHECK, если посчитана для того же повреждения (та же прокси, то же число ячеек, та же T магнита),
+    иначе считается заново (прогонка за оборот: минуты, без нового связанного расчёта) и сохраняется.
+    """
+    import json
+    from types import SimpleNamespace
+
+    if KE_CHECK.exists():
+        chk = json.loads(KE_CHECK.read_text(encoding="utf-8"))
+        if (chk.get("n_mag") == int(ret.size) and abs(chk.get("ke_drop", -1.0) - ke_drop) < 1e-12
+                and abs(chk.get("T_mag", -1e9) - T_mag) < 1e-9):
+            return chk
+    t0 = time.time()
+    chk = cfg.ke_drop_cross_check(sc, SimpleNamespace(torque_constant_drop=ke_drop, retention=ret, T_magnet_max=T_mag))
+    chk.update(n_mag=int(ret.size), T_mag=float(T_mag))
+    KE_CHECK.write_text(json.dumps(chk, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("  сверка падения ЭДС-пост. прогонкой ротора — %.0f с" % (time.time() - t0), flush=True)
+    return chk
+
+
 def main():
     cached = "--cached" in sys.argv
     params, sc = build_scenario()
@@ -248,7 +277,11 @@ def main():
     if cached and NPZ.exists():
         d = np.load(NPZ)
         ret = d["retention"]
-        T_mag, ke_drop = float(d["T_mag"]), float(d["ke_drop"])
+        # Падение — заново из сохранённого повреждения по текущей формуле прокси (сырьё в кэше, производное — нет,
+        # Л-80): ke_drop в npz до 2026-11-19 посчитан прежней формулой с весом одной площади (Л-125).
+        T_mag = float(d["T_mag"])
+        mag_mask = np.asarray(sc.geometry.region) == int(Region.MAGNET)
+        ke_drop = 1.0 - magnet_fundamental_ratio(sc.geometry, np.asarray(ret, dtype=float), mag_mask)
         print("данные взяты из %s (расчёт не запускался)" % NPZ.name, flush=True)
     else:
         t0 = time.time()
@@ -271,6 +304,10 @@ def main():
                  stop=np.array([tr.stop_reason], dtype=object), em_failed=bool(tr.em_failed),
                  cascade=bool(tr.magnet_cascade), t_end=float(tr.times[-1]))
 
+    chk = ke_cross_check(sc, np.asarray(ret, dtype=float), T_mag, ke_drop)
+    print("  падение ЭДС-пост.: прокси %.2f %%, прогонка ротора %.2f %% (прокси/прогонка − 1 = %+.1f %%) — %s"
+          % (100 * chk["ke_drop"], 100 * chk["ke_drop_honest"], 100 * chk["ke_proxy_rel_err"],
+             "в допуске" if chk["ke_proxy_ok"] else "РАСХОЖДЕНИЕ сверх допуска (Л-125)"), flush=True)
     an = analyse(sc, ret)
     out_dir = NPZ.parent
 
@@ -315,7 +352,7 @@ def main():
            "этого не покажут.\n"
            "Контроль: картина имеет 2-кратную симметрию, как требует gcd(%d, %d) = 2 — "
            "расхождение\nпар %.3f при разбросе %.3f, то есть это структура, а не численный шум.") % (
-        T_AMB, I_PEAK, T_mag, 100 * ke_drop, 100 * an["vol_hurt"],
+        T_AMB, I_PEAK, T_mag, 100 * chk["ke_drop_honest"], 100 * an["vol_hurt"],   # в подписи — прогонка ротора (Л-125)
         100 * an["vol_min"], 100 * an["vol_max"], an["n_intact"], an["n_pole"],
         N_SLOTS, N_POLES, N_SLOTS, N_POLES, an["pair_err"], an["spread"])
     fig.text(0.10, 0.012, cap, fontsize=11.4, color=DARK, ha="left", va="bottom",
@@ -343,6 +380,10 @@ def main():
     if "--promote" in sys.argv:      # сделать этот уровень тем, что идёт в статью и деку
         if METHOD != "newton":
             raise SystemExit("в статью и деку идёт только расчёт Ньютоном — эталон-Пикар не продвигается")
+        if not chk["ke_proxy_ok"]:
+            raise SystemExit("падение ЭДС-пост. в подписи (прокси %.2f %%) расходится с прогонкой ротора (%.2f %%) "
+                             "сверх допуска — уровень не продвигается (Л-125)"
+                             % (100 * chk["ke_drop"], 100 * chk["ke_drop_honest"]))
         import shutil
         for src, dst in ((out, "fig_risk_map.png"), (out_slide, "fig_risk_map_slide.png")):
             shutil.copyfile(src, out_dir / dst)

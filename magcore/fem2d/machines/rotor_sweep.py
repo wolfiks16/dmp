@@ -216,6 +216,51 @@ def electrical_period_angles(params: OutrunnerPMSMParams, n: int, periods: int =
     return np.arange(int(n)) * span / int(n)
 
 
+# Выборка ПОЛНОГО ОБОРОТА для первой гармоники потокосцепления при несимметричном повреждении (Л-125). N равномерных
+# положений: проекция на e^{−ipθ} складывает с порядком p все механические порядки m ≡ ±p (mod N).
+#   * Электрические гармоники k (механический порядок k·p) ложатся на первую при k = N/НОД(N, p) − 1 (наименьшая).
+#     Они есть и у целой машины ⇒ требуем k ≥ 23.
+#   * Повреждение, разное у разных полюсов или локальное, даёт ЛЮБЫЕ механические порядки; наименьший наложенный —
+#     m = N − p. Высокие порядки до статора затухают как (R_s/ρ)^m, но 24 положения у 12/14 (m = 17) сдвигали ответ на
+#     единицы процентов, 48 (m = 41) — нет ⇒ требуем m ≥ 40.
+_FULL_TURN_MIN_ELEC_ALIAS = 23
+_FULL_TURN_MIN_MECH_ALIAS = 40
+_FULL_TURN_MIN_POSITIONS = 48
+
+
+def _full_turn_alias_orders(n: int, p: int) -> tuple[int, int]:
+    """(наименьшая наложенная электрическая гармоника, наименьший наложенный механический порядок) при n положениях."""
+    return n // math.gcd(n, p) - 1, n - p
+
+
+def full_turn_positions(params: OutrunnerPMSMParams, n: int | None = None) -> np.ndarray:
+    """
+    Углы РАВНОМЕРНОЙ выборки по полному обороту для `flux_linkage_fundamental` при несимметричном повреждении.
+
+    `n=None` — наименьшее n ≥ max(48, 6p) без наложения (см. правила выше): 12/14 и 12/10 — 48, 36/40 (p = 20) — 121.
+    Заданное `n` с наложением на первую гармонику отвергается (`ValueError`).
+    """
+    p = int(params.n_poles) // 2
+
+    def ok(m: int) -> bool:
+        k_el, m_mech = _full_turn_alias_orders(m, p)
+        return k_el >= _FULL_TURN_MIN_ELEC_ALIAS and m_mech >= _FULL_TURN_MIN_MECH_ALIAS
+
+    if n is None:
+        n = max(_FULL_TURN_MIN_POSITIONS, 6 * p)
+        while not ok(n):
+            n += 1
+    else:
+        n = int(n)
+        if not ok(n):
+            k_el, m_mech = _full_turn_alias_orders(n, p)
+            raise ValueError(
+                "%d положений за оборот при p = %d: наложение на первую гармонику — электрической гармоники %d "
+                "(нужно ≥ %d) и механического порядка %d (нужно ≥ %d)."
+                % (n, p, k_el, _FULL_TURN_MIN_ELEC_ALIAS, m_mech, _FULL_TURN_MIN_MECH_ALIAS))
+    return np.arange(n) * (2.0 * math.pi / n)
+
+
 def sweep_rotor(
     params: OutrunnerPMSMParams,
     magnet: AnisotropicBHTMagnet,
@@ -336,6 +381,54 @@ def sample_B_at_points(mesh, B_cells: np.ndarray, points: np.ndarray) -> np.ndar
 def scenario_damage(scenario: MachineScenario, retention: np.ndarray) -> RotorDamage:
     """Повреждение из результата теплового сценария, привязанное к ротору его геометрии."""
     return RotorDamage(scenario.geometry, retention)
+
+
+def swept_fundamental_ratio(
+    scenario: MachineScenario,
+    retention: np.ndarray,
+    *,
+    T: float,
+    geometries=None,
+    n_positions: int | None = None,
+    method: str = "newton",
+    turns_per_slot: float = 1.0,
+) -> float:
+    """
+    ЧЕСТНАЯ доля сохранившейся первой гармоники потокосцепления фазы (= K_e после / K_e до) для повреждения
+    `retention` (по ячейкам магнита `scenario.geometry`): две прогонки ротора по ПОЛНОМУ обороту на холостом ходу при
+    температуре магнита `T` — целый магнит и повреждённый, повреждение едет вместе с магнитами (`RotorDamage`).
+    Эталон для прокси `thermal_scenario.magnet_fundamental_ratio` (Л-125); стоит 2·N решений поля.
+
+    `geometries` — заранее построенные сетки положений (`build_rotor_geometries` по `full_turn_positions`), иначе
+    строятся по `full_turn_positions(params, n_positions)`. Целый магнит (все r = 1) — ровно 1.0 без прогонки.
+    От `turns_per_slot` отношение не зависит (линейный множитель). Несходимость на любом положении — `ConvergenceError`.
+    """
+    geo0 = scenario.geometry
+    params = geo0.params
+    r = np.asarray(retention, dtype=float).reshape(-1)
+    damage = RotorDamage(geo0, r)                     # проверяет размер retention
+    if np.all(r == 1.0):
+        return 1.0
+
+    if geometries is None:
+        angles = full_turn_positions(params, n_positions)
+        geometries = build_rotor_geometries(params, angles)
+    else:
+        angles = np.array([g.params.rotor_angle for g in geometries], dtype=float)
+        ref = full_turn_positions(params, angles.size)          # отвергает выборку с наложением
+        if not np.allclose(np.mod(angles - angles[0] - ref + math.pi, 2.0 * math.pi) - math.pi, 0.0, atol=1e-12):
+            raise ValueError("geometries — не равномерная выборка полного оборота (full_turn_positions).")
+        if any(replace(g.params, rotor_angle=params.rotor_angle) != params for g in geometries):
+            raise ValueError("geometries построены не для машины сценария.")
+
+    kw = dict(angles=angles, geometries=geometries, i_peak=0.0, turns_per_slot=float(turns_per_slot),
+              no_load=True, T=float(T), method=method)
+    lam = []
+    for dmg, what in ((None, "целый магнит"), (damage, "повреждённый магнит")):
+        sw = sweep_rotor(params, scenario.magnet, scenario.steel, damage=dmg, **kw)
+        require_converged(sw.converged, angles, "честный K_e (%s)" % what)
+        lam.append(sw.flux_linkage_fundamental())
+    return float(lam[1] / lam[0])
 
 
 def build_rotor_geometries(params: OutrunnerPMSMParams, angles):
