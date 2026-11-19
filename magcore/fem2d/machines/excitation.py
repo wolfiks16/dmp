@@ -21,6 +21,11 @@ def phase_currents(i_peak: float, gamma_elec: float) -> np.ndarray:
     тока с амплитудой `i_peak` и электрическим углом `gamma_elec` [рад]:
         I_A = I cos(γ),  I_B = I cos(γ − 2π/3),  I_C = I cos(γ − 4π/3).
     Сумма = 0 (нет нулевой последовательности). Ось/направление «реакции якоря» задаёт γ.
+
+    ⚠ γ отсчитывается от оси ФАЗЫ A, а не от оси d ротора: γ = 0 — не ось d, γ = π/2 — не ось q (Л-11, Л-126).
+    Где лежат оси при данной обмотке и положении ротора — `current_angle.current_angle_axes`; угол максимума
+    момента для режима — `current_angle.max_torque_gamma_sweep` (у 12/14 при rotor_angle = 0: +d — 330°,
+    −d — 150°, максимум момента — ≈240°).
     """
     g = float(gamma_elec)
     return float(i_peak) * np.array([

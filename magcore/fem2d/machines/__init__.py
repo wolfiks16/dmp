@@ -31,6 +31,12 @@ from magcore.fem2d.machines.static_solver import (
     solve_machine_static,
     worst_case_gamma_sweep,
 )
+from magcore.fem2d.machines.current_angle import (
+    CurrentAngleAxes,
+    MaxTorqueAngle,
+    current_angle_axes,
+    max_torque_gamma_sweep,
+)
 from magcore.fem2d.machines.loss import (
     DemagImpact,
     MagnetLossAggregate,
@@ -76,6 +82,10 @@ __all__ = [
     "machine_reluctivity",
     "solve_machine_static",
     "worst_case_gamma_sweep",
+    "CurrentAngleAxes",
+    "MaxTorqueAngle",
+    "current_angle_axes",
+    "max_torque_gamma_sweep",
     "DemagImpact",
     "MagnetLossAggregate",
     "evaluate_demag_impact",
