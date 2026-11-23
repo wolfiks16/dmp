@@ -12,10 +12,12 @@ from magcore.fem2d.coupled_transient import (
     solve_coupled_magneto_thermal_transient,
 )
 from magcore.fem2d.losses import copper_loss_density, copper_loss_sensitivity
+from magcore.fem2d.machines.core_loss_feedback import CoreLossFeedback, CoreLossTriggers, remanence_factor
 from magcore.fem2d.machines.excitation import slot_areas, winding_current_density
 from magcore.fem2d.machines.iron_loss import stator_iron_loss_density
-from magcore.fem2d.machines.magnet_loss import magnet_rotor_loss_density
+from magcore.fem2d.machines.magnet_loss import magnet_rotor_loss_channels, magnet_rotor_loss_density
 from magcore.fem2d.machines.pmsm_outrunner import REGION_NAMES, MachineGeometry, Region
+from magcore.fem2d.machines.rotor_sweep import RotorDamage
 from magcore.fem2d.machines.scenario import MachineScenario
 from magcore.fem2d.machines.bridge import pmsm_to_problem
 from magcore.fem2d.machines.static_solver import machine_reluctivity
@@ -107,6 +109,7 @@ class MachineThermalDemagResult:
     loss_power_initial: float     # полные потери в начале [Вт/м] (на единицу осевой длины): медь + `extra_loss`
                                   # (ядро, если включено) — до 2026-11-18 здесь стояла одна медь, а в конце — всё
     loss_power_final: float       # потери последнего шага (медь выросла из-за ρ(T))
+    core_loss: CoreLossFeedback | None = None   # источник ядра с обратной связью (Л-32): журнал пересчётов, ∂q/∂T
 
     @property
     def torque_constant_drop(self) -> float:
@@ -230,12 +233,17 @@ def precompute_core_loss_density(
     method: str = "newton", relaxation: float = 0.1, max_iter: int = 300,
     rotor_solid: bool = False, sigma_rotor: float | None = None,
     rotor_thickness: float | None = None, rotor_mu_r: float = 500.0,
-) -> np.ndarray:
+    damage: RotorDamage | None = None, with_channels: bool = False,
+):
     """
     P-B5: полная карта потерь ядра q_core [Вт/м³] (n_cells,) при рабочей точке =
     сталь СТАТОРА (P-B3) + ротор-сторона (вихревые магнита + сталь ротора, P-B4).
-    Медь считается ВНУТРИ связки (ρ(T)·J²) отдельно. Карта предвычисляется один раз и
-    подаётся как замороженный за тепловой шаг источник (разделение масштабов, §6).
+    Медь считается ВНУТРИ связки (ρ(T)·J²) отдельно. В связке карта — опорная для источника с обратной связью
+    (`core_loss_feedback.CoreLossFeedback`, Л-32): вихревые магнита пересчитываются по состоянию на каждом шаге, а вся
+    карта — заново по триггерам, при фактическом состоянии магнита `damage` (`RotorDamage`, множитель ремнантности
+    по ячейкам в роторной системе; None — магнит цел) и температуре свипа `T`. `sigma_pm` — проводимость магнита при `T`.
+    `with_channels=True` — вернуть (q_core, (q_mm, q_mi, q_ii)): вихревые магнита, разделённые по источнику пульсации
+    (`magnet_loss.magnet_rotor_loss_channels`; под током — ещё один свип ротора без тока). Карта q_core та же.
 
     `n_positions` — положений статорного свипа (на электрический период); `mech_span` и
     `rotor_n_positions` — пролёт и положения свипа ротора (по умолчанию полный оборот и `n_positions`).
@@ -245,17 +253,21 @@ def precompute_core_loss_density(
     """
     q_stator, _ = stator_iron_loss_density(
         params, magnet, steel, speed_rpm=speed_rpm, i_peak=i_peak, gamma_elec=gamma_elec,
-        turns_per_slot=turns_per_slot, T=T, coeffs=steinmetz, n_positions=n_positions,
+        turns_per_slot=turns_per_slot, T=T, damage=damage, coeffs=steinmetz, n_positions=n_positions,
         method=method, relaxation=relaxation, max_iter=max_iter,
     )
-    q_rotor, _ = magnet_rotor_loss_density(
-        params, magnet, steel, speed_rpm=speed_rpm, sigma_pm=sigma_pm,
+    rotor_kw = dict(
+        speed_rpm=speed_rpm, sigma_pm=sigma_pm,
         magnet_seg_width=magnet_seg_width, i_peak=i_peak, gamma_elec=gamma_elec,
         turns_per_slot=turns_per_slot, T=T, steinmetz=steinmetz, mech_span=mech_span,
         n_positions=n_positions if rotor_n_positions is None else rotor_n_positions,
         method=method, relaxation=relaxation, max_iter=max_iter, rotor_solid=rotor_solid, sigma_rotor=sigma_rotor,
-        rotor_thickness=rotor_thickness, rotor_mu_r=rotor_mu_r,
+        rotor_thickness=rotor_thickness, rotor_mu_r=rotor_mu_r, damage=damage,
     )
+    if with_channels:
+        q_rotor, _, channels = magnet_rotor_loss_channels(params, magnet, steel, **rotor_kw)
+        return q_stator + q_rotor, channels
+    q_rotor, _ = magnet_rotor_loss_density(params, magnet, steel, **rotor_kw)
     return q_stator + q_rotor
 
 
@@ -282,13 +294,21 @@ def machine_runaway_margin(
     h: float,
     h_in: float | None = None,
     thermal: MachineThermalProperties | None = None,
+    magnet_loss_sensitivity=None,
 ) -> float:
     """
     Запас до теплового разгона машины λ_min (`runaway.runaway_margin`): обратная связь меди s = ρ₀·α·J²
     ЛОКАЛИЗОВАНА в пазах (тот же СКЗ-ток с поправкой на заполнение, что греет связку), граничные условия —
     те же, что у `run_machine_thermal_demag` (h_in к раме, h к среде, либо однородное h). λ_min > 1 —
-    стационар существует; ток, при котором λ_min = 1, — порог разгона: I_crit = i_peak·√λ_min (s ∝ I²).
-    Потери ядра от T не зависят и в порог не входят. Температуры отсчёта ГУ на порог не влияют.
+    стационар существует. Температуры отсчёта ГУ на порог не влияют.
+
+    `magnet_loss_sensitivity` (n_cells,) — ∂q/∂T канала магнита (Л-32): `MachineThermalDemagResult.core_loss
+    .sensitivity()` по состоянию расчёта с потерями ядра. Обычно она ≤ 0 (σ(T) и B_r(T) падают с нагревом — магнит
+    греется меньше) и складывается с медью в одно поле s(x); λ_min — тогда множитель ВСЕЙ обратной связи. None — только медь
+    (как до 2026-11-19); стали в модели от T не зависят и в порог не входят.
+    Ток порога I_crit = i_peak·√λ_min — ТОЛЬКО для одной меди (s ∝ I²). С каналом магнита так нельзя: его s как I² не
+    растёт, и равномерное умножение на λ усилило бы и стабилизирующий канал — I_crit вышел бы завышенным. Порог по
+    одной меди при этом консервативен: отрицательный канал магнита запас только увеличивает.
     """
     geometry = scenario.geometry
     props = thermal or MachineThermalProperties.representative()
@@ -296,8 +316,13 @@ def machine_runaway_margin(
     space = LagrangeP1Space2D(geometry.mesh)
     j_loss = _slot_rms_loss_current(geometry, i_peak=i_peak, turns_per_slot=turns_per_slot, slot_fill=slot_fill)
     robin = _machine_robin(space, geometry, h=h, h_in=h_in, T_amb=0.0, T_frame=None)
-    return runaway_margin(space, k_cells, copper_loss_sensitivity(j_loss),
-                          h=(h if robin is None else None), robin=robin)
+    s = copper_loss_sensitivity(j_loss)
+    if magnet_loss_sensitivity is not None:
+        s_pm = np.asarray(magnet_loss_sensitivity, dtype=float).reshape(-1)
+        if s_pm.shape != s.shape:
+            raise ValueError("magnet_loss_sensitivity — по ячейкам сетки машины (n_cells,).")
+        s = s + s_pm
+    return runaway_margin(space, k_cells, s, h=(h if robin is None else None), robin=robin)
 
 
 def run_machine_thermal_demag(
@@ -331,6 +356,9 @@ def run_machine_thermal_demag(
     sigma_rotor: float | None = None,
     rotor_thickness: float | None = None,
     rotor_mu_r: float = 500.0,
+    magnet_resistivity=None,
+    core_loss_triggers: CoreLossTriggers | None = None,
+    core_loss_feedback: bool = True,
     **transient_kwargs,
 ) -> MachineThermalDemagResult:
     """
@@ -354,6 +382,15 @@ def run_machine_thermal_demag(
     и `em_max_iter` (по умолчанию 300) относятся и к ним; несходимость свипа — `ConvergenceError`. `loss_n_positions` — положений
     статорного свипа; `loss_mech_span` и `loss_rotor_n_positions` — пролёт и положения свипа ротора (под
     нагрузкой пролёт кратен периоду обмотки, Л-34; верная пара — `magnet_loss.minimal_rotor_sweep`).
+
+    ПОТЕРИ ЯДРА СЛЕДЯТ ЗА МАГНИТОМ (Л-32, 2026-11-19; `core_loss_feedback`). Карта ядра считается при температуре
+    T0 (или T_amb) и целом магните, `sigma_pm` — проводимость магнита ПРИ ЭТОЙ температуре. Дальше на каждом шаге канал
+    магнита (его вихревые) пересчитывается по принятому состоянию: ×σ(T)/σ(T0) по `magnet_resistivity` (по умолчанию —
+    `scenario.magnet.resistivity`; нет ни того, ни другого — отказ: молча замораживать σ нельзя) и по ремнантности
+    φ = r·b(T)/опорная: φ²·q_mm + φ·q_mi + q_ii — пульсация от магнита, перекрёстная и от тока (последняя от магнита
+    не зависит); вся карта (сталь статора, ярмо, картина пульсации) — заново по триггерам `core_loss_triggers` при
+    фактическом состоянии магнита. Журнал пересчётов и ∂q/∂T канала — `result.core_loss`. `core_loss_feedback=False` —
+    прежняя замороженная карта, только для абляции и сравнения (физически неверна, Л-32).
 
     ⚠ Границы модели: тепло 2D в сечении (осевой отвод не учитывается — оценка КОНСЕРВАТИВНА
     для короткой машины и оптимистична для длинной), потери в железе пока не входят (нужна
@@ -389,14 +426,23 @@ def run_machine_thermal_demag(
     T_start = None if T0 is None else np.full(space.ndofs, float(T0), dtype=float)
     robin = _machine_robin(space, geometry, h=h, h_in=h_in, T_amb=T_amb, T_frame=T_frame)
 
-    # P-B5: полные потери ядра (сталь статора + ротор-сторона) как замороженный источник тепла.
+    # P-B5 + Л-32: потери ядра (сталь статора + ротор-сторона) — источник, следящий за состоянием магнита.
+    core_loss = None
     if core_losses:
         if speed_rpm is None or sigma_pm is None or magnet_seg_width is None:
             raise ValueError("core_losses=True требует speed_rpm, sigma_pm, magnet_seg_width.")
-        q_core = precompute_core_loss_density(
-            geometry.params, scenario.magnet, scenario.steel,
-            speed_rpm=speed_rpm, i_peak=i_peak, gamma_elec=gamma_elec,
-            turns_per_slot=turns_per_slot, T=(T_amb if T0 is None else T0),
+        resist = magnet_resistivity if magnet_resistivity is not None else scenario.magnet.resistivity
+        if core_loss_feedback:
+            if "magnet_state_loss" in transient_kwargs:
+                raise ValueError("magnet_state_loss занят источником ядра (core_losses=True).")
+            if resist is None:
+                raise ValueError(
+                    "core_losses=True: у магнита нет модели σ(T) (`resistivity`), а вихревые магнита от неё зависят "
+                    "(Л-32). Задайте magnet_resistivity= (magnet_model.MagnetResistivity) или core_loss_feedback=False "
+                    "(замороженная карта — только для абляции).")
+        T_pre = float(T_amb if T0 is None else T0)
+        sweep_kw = dict(
+            speed_rpm=speed_rpm, i_peak=i_peak, gamma_elec=gamma_elec, turns_per_slot=turns_per_slot,
             sigma_pm=sigma_pm, magnet_seg_width=magnet_seg_width, steinmetz=steinmetz,
             mech_span=loss_mech_span, n_positions=loss_n_positions,
             rotor_n_positions=loss_rotor_n_positions, method=method,
@@ -404,12 +450,37 @@ def run_machine_thermal_demag(
             rotor_solid=rotor_solid, sigma_rotor=sigma_rotor,
             rotor_thickness=rotor_thickness, rotor_mu_r=rotor_mu_r,
         )
-        _user = transient_kwargs.pop("extra_loss", None)
+        if core_loss_feedback:
+            q_core, channels = precompute_core_loss_density(
+                geometry.params, scenario.magnet, scenario.steel, T=T_pre, with_channels=True, **sweep_kw)
 
-        def _extra(Tc, em, _q=q_core, _u=_user):
-            return _q if _u is None else _q + np.asarray(_u(Tc, em), dtype=float)
+            def _recompute(T_mag, retention, _g=geometry, _m=scenario.magnet, _s=scenario.steel, _kw=sweep_kw):
+                # Свип принимает одну T, а ремнантность — множителем по ячейкам: при T_sw = min T ячеек множитель
+                # r·b(T_c)/b(T_sw) ≤ 1 даёт в каждой ячейке ровно r·B_r(T_c) (поячеечная T — без потерь точности).
+                T_sw = float(np.min(T_mag))
+                r_eff = retention * remanence_factor(_m, T_mag) / float(remanence_factor(_m, T_sw))
+                return precompute_core_loss_density(_g.params, _m, _s, T=T_sw, damage=RotorDamage(_g, r_eff),
+                                                    with_channels=True, **_kw)
 
-        transient_kwargs["extra_loss"] = _extra
+            if not np.array_equal(np.where(magnet_mask)[0], np.where(geometry.mask(Region.MAGNET))[0]):
+                # r состояния связки идёт по ячейкам magnet_mask, RotorDamage ждёт порядок региона MAGNET
+                raise ValueError("ячейки магнита связки и геометрии не совпадают — повреждение легло бы не туда.")
+            areas = np.array([geometry.mesh.cell_area(c) for c in range(geometry.mesh.n_cells)], dtype=float)
+            core_loss = CoreLossFeedback(
+                q_core, magnet=scenario.magnet, magnet_cells=np.where(magnet_mask)[0], cell_areas=areas,
+                resistivity=resist, sigma_T=T_pre, T_ref=T_pre, retention_ref=1.0, magnet_channels=channels,
+                recompute=_recompute, triggers=core_loss_triggers,
+            )
+            transient_kwargs["magnet_state_loss"] = core_loss
+        else:
+            q_core = precompute_core_loss_density(geometry.params, scenario.magnet, scenario.steel, T=T_pre,
+                                                  **sweep_kw)
+            _user = transient_kwargs.pop("extra_loss", None)
+
+            def _extra(Tc, em, _q=q_core, _u=_user):
+                return _q if _u is None else _q + np.asarray(_u(Tc, em), dtype=float)
+
+            transient_kwargs["extra_loss"] = _extra
 
     transient = solve_coupled_magneto_thermal_transient(
         space, k_cells=k_cells, capacity_cells=c_cells, h=h, T_amb=T_amb, robin=robin,
@@ -427,4 +498,5 @@ def run_machine_thermal_demag(
         fundamental_ratio=magnet_fundamental_ratio(geometry, retention, magnet_mask),
         loss_power_initial=float(transient.loss_power[0]),
         loss_power_final=float(transient.loss_power[-1]),
+        core_loss=core_loss,
     )

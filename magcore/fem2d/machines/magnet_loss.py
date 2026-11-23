@@ -20,7 +20,12 @@ from magcore.fem2d.machines.pmsm_outrunner import (
     Region,
     build_outrunner_spm_pmsm,
 )
-from magcore.fem2d.machines.rotor_sweep import _solve_at_angle, require_converged, sample_B_at_points
+from magcore.fem2d.machines.rotor_sweep import (
+    RotorDamage,
+    _solve_at_angle,
+    require_converged,
+    sample_B_at_points,
+)
 from magcore.fem2d.machines.winding import star_of_slots_layout
 
 # P-B4: вихревые в МАГНИТЕ + потери в стали РОТОРА — источники тепла, греющие магнит НАПРЯМУЮ.
@@ -225,7 +230,7 @@ def rotor_frame_B_series(
     speed_rpm: float, cell_idx: np.ndarray, i_peak: float = 0.0, gamma_elec: float = 0.0,
     turns_per_slot: float = 0.0, T: float = 20.0, mech_span: float | None = None,
     n_positions: int = 48, method: str = "newton", relaxation: float = 0.1, max_iter: int = 300,
-    tol: float | None = None,
+    tol: float | None = None, damage: RotorDamage | None = None,
 ) -> tuple[np.ndarray, float]:
     """
     Волна B в СИСТЕМЕ РОТОРА в заданных ячейках за механический пролёт `mech_span`.
@@ -238,6 +243,8 @@ def rotor_frame_B_series(
     обмотки, на холостом ходу — зубцовому делению; иначе — ошибка (Л-34), а не тихо искажённые потери.
     Магнитная задача на угле — `_solve_at_angle` (`method`: Ньютон по умолчанию, 'picard' — эталон с `relaxation`);
     не сошлась хоть на одном положении — `ConvergenceError`: волна из приближения не выдаётся.
+    `damage` — состояние магнита в РОТОРНОЙ системе (`RotorDamage`: множитель ремнантности по ячейкам, едет вместе с
+    ротором); None — магнит цел (r = 1). Нужен полному пересчёту потерь по фактическому состоянию (Л-32).
     """
     span = 2.0 * math.pi if mech_span is None else float(mech_span)
     have_current = i_peak != 0.0 and turns_per_slot != 0.0
@@ -264,7 +271,8 @@ def rotor_frame_B_series(
         gamma_abs = float(gamma_elec) + p_pairs * float(a)
         jz = (winding_current_density(geo, layout, i_peak=i_peak, gamma_elec=gamma_abs,
                                       turns_per_slot=turns_per_slot) if have_current else None)
-        em = _solve_at_angle(geo, magnet, steel, T=T, retention=None, j_cells=jz,
+        ret = None if damage is None else damage.sample(geo)
+        em = _solve_at_angle(geo, magnet, steel, T=T, retention=ret, j_cells=jz,
                              method=method, relaxation=relaxation, max_iter=max_iter, tol=tol)
         conv[i] = bool(em.converged)
         lab_pts = _rotate(p_rotor, a)                        # ротор → лаб
@@ -284,6 +292,7 @@ def magnet_rotor_loss_density(
     n_positions: int = 48, method: str = "newton", relaxation: float = 0.1, max_iter: int = 300,
     rotor_solid: bool = False, sigma_rotor: float | None = None,
     rotor_thickness: float | None = None, rotor_mu_r: float = 500.0,
+    damage: RotorDamage | None = None,
 ) -> tuple[np.ndarray, float]:
     """
     Поэлементная карта потерь РОТОР-СТОРОНЫ q [Вт/м³] (n_cells,) = вихревые магнита + сталь ротора
@@ -294,6 +303,8 @@ def magnet_rotor_loss_density(
     `rotor_thickness` по умолчанию = радиальная толщина ярма, `rotor_mu_r`), а не по
     удельным Вт/кг Штейнмеца. Гистерезис — в обоих случаях по малым петлям (Л-79).
     Свип и потери разделены: `rotor_frame_B_series` + `rotor_side_loss_density_from_waveform`.
+    `damage` — состояние магнита в роторной системе (`RotorDamage`), None — магнит цел; `sigma_pm` — проводимость
+    магнита при температуре свипа `T` (вихревые линейны по σ, пересчёт на другую T — `MagnetResistivity`).
     """
     geo0 = build_outrunner_spm_pmsm(params)
     mag_idx, ry_idx = rotor_side_cells(geo0)
@@ -301,13 +312,77 @@ def magnet_rotor_loss_density(
         params, magnet, steel, speed_rpm=speed_rpm, cell_idx=np.concatenate([mag_idx, ry_idx]),
         i_peak=i_peak, gamma_elec=gamma_elec, turns_per_slot=turns_per_slot, T=T,
         mech_span=mech_span, n_positions=n_positions, method=method, relaxation=relaxation,
-        max_iter=max_iter,
+        max_iter=max_iter, damage=damage,
     )
     q = rotor_side_loss_density_from_waveform(
         geo0, B, f_ref, sigma_pm=sigma_pm, magnet_seg_width=magnet_seg_width, steinmetz=steinmetz,
         rotor_solid=rotor_solid, sigma_rotor=sigma_rotor, rotor_thickness=rotor_thickness,
         rotor_mu_r=rotor_mu_r)
     return q, f_ref
+
+
+def magnet_eddy_channels(
+    B_full: np.ndarray, B_magnet: np.ndarray, cell_idx: np.ndarray, n_cells: int, *,
+    freq: float, sigma: float, seg_width: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Вихревые магнита, разделённые по ИСТОЧНИКУ пульсации (Л-32: «канал магнита» и «канал тока»).
+
+    `B_full` (N,P,2) — волна при рабочем токе, `B_magnet` — при том же состоянии магнита без тока (тот же пролёт и
+    положения). Пульсация B = B_m + D, где D = B_full − B_m — всё, что током добавлено к полю магнита. Формула вихревых —
+    квадратичная форма волны (периодическая разность линейна, среднее квадратов квадратично), поэтому при умножении
+    ремнантности магнита на φ (поле магнита ∝ φ в линейной цепи) ТОЧНО
+        q(φ) = φ²·q_mm + φ·q_mi + q_ii,   q_mm = F(B_m), q_ii = F(D), q_mi = F(B_full) − q_mm − q_ii (перекрёстный),
+    и q(1) = F(B_full) — карта рабочей точки. Возвращает (q_mm, q_mi, q_ii) по ячейкам сетки (n_cells,). q_mi может
+    быть отрицательным (пульсации магнита и тока частично гасят друг друга); q(φ) ≥ 0 при любом φ.
+    """
+    kw = dict(freq=freq, sigma=sigma, seg_width=seg_width)
+    Bf = np.asarray(B_full, dtype=float)
+    Bm = np.asarray(B_magnet, dtype=float)
+    if Bf.shape != Bm.shape:
+        raise ValueError("волны с током и без тока должны быть сняты на одних положениях и в одних ячейках.")
+    q_full = magnet_eddy_loss_density_from_waveform(Bf, cell_idx, n_cells, **kw)
+    q_mm = magnet_eddy_loss_density_from_waveform(Bm, cell_idx, n_cells, **kw)
+    q_ii = magnet_eddy_loss_density_from_waveform(Bf - Bm, cell_idx, n_cells, **kw)
+    return q_mm, q_full - q_mm - q_ii, q_ii
+
+
+def magnet_rotor_loss_channels(
+    params: OutrunnerPMSMParams, magnet: AnisotropicBHTMagnet, steel: SteelBHCurve, *,
+    speed_rpm: float, sigma_pm: float, magnet_seg_width: float,
+    i_peak: float = 0.0, gamma_elec: float = 0.0, turns_per_slot: float = 0.0, T: float = 20.0,
+    steinmetz: SteinmetzCoefficients | None = None, mech_span: float | None = None,
+    n_positions: int = 48, method: str = "newton", relaxation: float = 0.1, max_iter: int = 300,
+    rotor_solid: bool = False, sigma_rotor: float | None = None,
+    rotor_thickness: float | None = None, rotor_mu_r: float = 500.0,
+    damage: RotorDamage | None = None,
+) -> tuple[np.ndarray, float, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """
+    То же, что `magnet_rotor_loss_density` (карта ротор-стороны — та же, теми же вызовами), плюс разделение вихревых
+    магнита по источнику пульсации (`magnet_eddy_channels`) для пересчёта по состоянию магнита в связке (Л-32).
+    При токе — второй свип ротора без тока на тех же положениях; без тока канал целиком магнитный (q_mi = q_ii = 0).
+    Возвращает (q, f_ref, (q_mm, q_mi, q_ii)) — каналы по ячейкам МАГНИТА (порядок `rotor_side_cells`).
+    """
+    geo0 = build_outrunner_spm_pmsm(params)
+    mag_idx, ry_idx = rotor_side_cells(geo0)
+    nm = mag_idx.size
+    sweep = dict(speed_rpm=speed_rpm, T=T, mech_span=mech_span, n_positions=n_positions, method=method,
+                 relaxation=relaxation, max_iter=max_iter, damage=damage)
+    B, f_ref = rotor_frame_B_series(
+        params, magnet, steel, cell_idx=np.concatenate([mag_idx, ry_idx]),
+        i_peak=i_peak, gamma_elec=gamma_elec, turns_per_slot=turns_per_slot, **sweep)
+    q = rotor_side_loss_density_from_waveform(
+        geo0, B, f_ref, sigma_pm=sigma_pm, magnet_seg_width=magnet_seg_width, steinmetz=steinmetz,
+        rotor_solid=rotor_solid, sigma_rotor=sigma_rotor, rotor_thickness=rotor_thickness,
+        rotor_mu_r=rotor_mu_r)
+    B_mag = B[:, :nm]
+    if i_peak != 0.0 and turns_per_slot != 0.0:
+        B_m, _ = rotor_frame_B_series(params, magnet, steel, cell_idx=mag_idx, **sweep)
+    else:
+        B_m = B_mag
+    nc = geo0.mesh.n_cells
+    ch = magnet_eddy_channels(B_mag, B_m, mag_idx, nc, freq=f_ref, sigma=sigma_pm, seg_width=magnet_seg_width)
+    return q, f_ref, tuple(c[mag_idx] for c in ch)
 
 
 def rotor_side_cells(geometry) -> tuple[np.ndarray, np.ndarray]:

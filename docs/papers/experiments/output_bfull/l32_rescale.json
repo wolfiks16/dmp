@@ -1,0 +1,27 @@
+{
+ "T_ref": 60.0,
+ "magnet_ref_w_per_m": 2467.6571668764454,
+ "whole_ref_w_per_m": 3346.689590796225,
+ "points": [
+  {
+   "T": 75.0,
+   "r": 0.98,
+   "magnet_cheap_pct": -1.6650948036029067,
+   "magnet_no_split_pct": -4.091116863645173,
+   "magnet_frozen_pct": 4.670369807511188,
+   "steel_lag_pct": 2.8446515838622455,
+   "whole_cheap_pct": -0.46514430303471466,
+   "whole_frozen_pct": 4.184583843481526
+  },
+  {
+   "T": 110.0,
+   "r": 0.85,
+   "magnet_cheap_pct": -8.69008824891676,
+   "magnet_no_split_pct": -21.99108075449012,
+   "magnet_frozen_pct": 26.57418589421898,
+   "steel_lag_pct": 16.81625221975944,
+   "whole_cheap_pct": -1.5868900899221106,
+   "whole_frozen_pct": 23.85672289331795
+  }
+ ]
+}
