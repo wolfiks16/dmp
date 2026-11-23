@@ -15,7 +15,8 @@
 КАК: состояние берётся из карты — T магнита и доля 1-й гармоники ремнантности
 (= 1 − K_e-drop). Она и есть инвариантная мера необратимого повреждения, определяющая
 K_e/K_t (см. `thermal_scenario.magnet_fundamental_ratio`), поэтому подставляется как
-равномерная эквивалентная ремнантность. Обратимое падение входит через Br(T).
+равномерная эквивалентная ремнантность. Обратимое падение входит через Br(T). Падение берётся
+из честной прогонки ротора карты (`ke_drop_honest`, Л-125), если она есть, иначе — прокси.
 
 Запуск:  PYTHONPATH=<repo> python docs/papers/experiments/performance_paper1.py [steel10|m270]
 """
@@ -77,6 +78,17 @@ def perf_at_state(sc, material, *, T_magnet, ratio, i_peak, T_winding, loss_w_pe
                 R_phase=R, magnet_mass=ch.magnet_mass, converged=ch.converged)
 
 
+def _ke_drop_for_state(rec):
+    """
+    Падение K_e точки карты для эквивалентной равномерной r: честная прогонка ротора (`ke_drop_honest`, Л-125), если
+    карта её содержит и она посчитана; иначе прокси `ke_drop` (карты до 2026-11-19 — прежней формулой, пересчитать).
+    """
+    honest = rec.get("ke_drop_honest")
+    if honest is not None and math.isfinite(float(honest)):
+        return float(honest)
+    return float(rec["ke_drop"])
+
+
 def main():
     path = OUT / ("summary_map_%s.json" % KIND)
     if not path.exists():                                   # первая карта сохранялась без суффикса
@@ -99,7 +111,7 @@ def main():
         res = {}
         for tag, rec in (("ndfeb", a), ("smco", b)):
             res[tag] = perf_at_state(
-                scen[tag], tag, T_magnet=rec["T_magnet_max"], ratio=1.0 - rec["ke_drop"],
+                scen[tag], tag, T_magnet=rec["T_magnet_max"], ratio=1.0 - _ke_drop_for_state(rec),
                 i_peak=rec["i_peak"], T_winding=max(rec["T_max"]), loss_w_per_m=rec["loss_end"])
         nd, sm = res["ndfeb"], res["smco"]
         # ТЯГА при ТОКОВОМ ограничении (полный газ БПЛА): момент задан τ=K_t·I, винт находит

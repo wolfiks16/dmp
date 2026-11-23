@@ -264,6 +264,52 @@ def sweep_currents() -> list[float]:
 
 KE_DROP_THRESHOLD = 0.05      # 5% падения K_e = «отказ по стойкости»
 
+# ---- ЧЕСТНЫЙ ПЕРЕСЧЁТ ПАДЕНИЯ K_e В ТОЧКАХ ПУБЛИКАЦИИ (Л-125, 2026-11-19) ----
+# Быстрая прокси `res.torque_constant_drop` (первая гармоника ремнантности с радиальным весом W(ρ)) — для поиска и
+# свипов. Число, которое уходит в статью (подпись рисунка, таблица, вердикт), сверяется с честной прогонкой ротора по
+# полному обороту (`rotor_sweep.swept_fundamental_ratio`), и оба числа печатаются и сохраняются рядом.
+_SWEEP_GEOMETRIES: dict = {}          # сетки положений ротора по машине: строятся один раз на процесс
+
+
+def ke_drop_cross_check(scenario, res) -> dict:
+    """
+    Падение K_e прокси и честное (прогонка ротора, повреждение едет с магнитами) для итога связки `res` на сценарии
+    `scenario`; температура магнита прогонки — T_магн,max прогона (отношение от неё зависит только через насыщение).
+    Возвращает dict: ke_drop (прокси), ke_drop_honest, ke_proxy_rel_err (прокси/честное − 1), ke_proxy_ok (в пределах
+    `thermal_scenario.KE_PROXY_REL_TOL`, с порогом 1e-4 по модулю для почти целого магнита). Целый магнит — 0 без
+    прогонки. Несходимость прогонки — исключение (`ConvergenceError`): вызывающий решает, как его записать.
+    """
+    from magcore.fem2d.machines.rotor_sweep import (
+        build_rotor_geometries,
+        full_turn_positions,
+        swept_fundamental_ratio,
+    )
+    from magcore.fem2d.machines.thermal_scenario import KE_PROXY_REL_TOL
+
+    params = scenario.geometry.params
+    key = repr(params)
+    if key not in _SWEEP_GEOMETRIES and not np.all(np.asarray(res.retention, dtype=float) == 1.0):   # целому — не нужны
+        _SWEEP_GEOMETRIES[key] = build_rotor_geometries(params, full_turn_positions(params))
+    proxy = float(res.torque_constant_drop)
+    honest = 1.0 - swept_fundamental_ratio(scenario, res.retention, T=float(res.T_magnet_max),
+                                           geometries=_SWEEP_GEOMETRIES.get(key))
+    rel = proxy / honest - 1.0 if honest > 0.0 else (0.0 if proxy == 0.0 else float("inf"))
+    ok = abs(proxy - honest) <= KE_PROXY_REL_TOL * honest + 1.0e-4
+    return dict(ke_drop=proxy, ke_drop_honest=float(honest), ke_proxy_rel_err=float(rel), ke_proxy_ok=bool(ok))
+
+
+def ke_drop_cross_check_recorded(scenario, res) -> dict:
+    """
+    То же, что `ke_drop_cross_check`, но сбой прогонки (несходимость за пределом модели магнита и т. п.) ЗАПИСЫВАЕТСЯ
+    (честное — nan, `ke_proxy_ok = False`, текст в `ke_check_error`), а не роняет весь сбор: точка без сверки в
+    статью не идёт, остальные точки досчитываются.
+    """
+    try:
+        return ke_drop_cross_check(scenario, res)
+    except Exception as e:          # noqa: BLE001 — любая причина = «сверки нет», точка помечается
+        return dict(ke_drop=float(res.torque_constant_drop), ke_drop_honest=float("nan"),
+                    ke_proxy_rel_err=float("nan"), ke_proxy_ok=False, ke_check_error=str(e)[:160])
+
 # ============================================================ 8. ЧУВСТВИТЕЛЬНОСТЬ (§12, диапазоны)
 SENSITIVITY = {
     "h_out": [10.0, 20.0, 50.0],

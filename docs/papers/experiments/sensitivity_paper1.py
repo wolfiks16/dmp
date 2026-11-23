@@ -6,8 +6,8 @@
 Вопрос: УСТОЙЧИВ ли вывод «на Стали 10 NdFeB размагничивается уже при среде 70 °C»
 на всём правдоподобном диапазоне плохо известных параметров?
 
-Метод: по одному параметру за раз (OAT) вокруг базы. Для каждого — T магнита, падение K_e,
-ret_min, исход. Плюс контроль SmCo в самом жёстком варианте (должен остаться цел).
+Метод: по одному параметру за раз (OAT) вокруг базы. Для каждого — T магнита, падение K_e
+(прокси и рядом честная прогонка ротора, Л-125), ret_min, исход. Плюс контроль SmCo в самом жёстком варианте (должен остаться цел).
 
 Запуск:  PYTHONPATH=<repo> python docs/papers/experiments/sensitivity_paper1.py [--picard]
 Выход:   docs/papers/experiments/output_bfull/sensitivity.json
@@ -90,7 +90,11 @@ def run_case(material="ndfeb", *, k_hyst=B_KH, mu_r=B_MUR, h_out=B_HOUT, rho=B_R
         steinmetz=cf, rotor_solid=True, sigma_rotor=1.0 / rho, rotor_mu_r=mu_r, method=METHOD,
     )
     tr = res.transient
+    chk = cfg.ke_drop_cross_check_recorded(sc, res)    # честная прогонка ротора рядом с прокси (Л-125)
     return dict(T_magnet=float(res.T_magnet_max), ke_drop=float(res.torque_constant_drop),
+                ke_drop_honest=chk["ke_drop_honest"], ke_proxy_rel_err=chk["ke_proxy_rel_err"],
+                ke_proxy_ok=chk["ke_proxy_ok"], **({"ke_check_error": chk["ke_check_error"]}
+                                                   if "ke_check_error" in chk else {}),
                 ret_min=float(res.retention.min()), survived=bool(res.survived),
                 runaway=bool(tr.runaway), cascade=bool(tr.magnet_cascade),
                 em_failed=bool(tr.em_failed), stop=str(tr.stop_reason))
@@ -113,8 +117,10 @@ def main():
     t = time.time()
     base = run_case()
     report["base_result"] = base
-    log("БАЗА: T_маг=%.1f  K_e-drop=%.2f%%  ret_min=%.3f  выжила=%s каскад=%s не_сошлась=%s  [%.0fs]  %s"
-        % (base["T_magnet"], 100 * base["ke_drop"], base["ret_min"],
+    log("БАЗА: T_маг=%.1f  K_e-drop=%.2f%% (прогонка %.2f%%%s)  ret_min=%.3f  выжила=%s каскад=%s не_сошлась=%s  "
+        "[%.0fs]  %s"
+        % (base["T_magnet"], 100 * base["ke_drop"], 100 * base["ke_drop_honest"],
+           "" if base["ke_proxy_ok"] else " РАСХОЖДЕНИЕ", base["ret_min"],
            base["survived"], base["cascade"], base["em_failed"], time.time() - t, base["stop"][:70]))
 
     for title, key, values in VARIATIONS:
@@ -128,8 +134,10 @@ def main():
             mark = " <- база" if abs(v - {"k_hyst": B_KH, "mu_r": B_MUR, "h_out": B_HOUT,
                                           "rho": B_RHO, "sigma_scale": B_SIGSC,
                                           "n_seg": B_NSEG}[key]) < 1e-12 else ""
-            log("  %-12s=%-9.3g T_маг=%6.1f  K_e-drop=%6.2f%%  ret_min=%.3f  выж=%s кск=%s нсх=%s [%.0fs]%s"
-                % (key, v, r["T_magnet"], 100 * r["ke_drop"], r["ret_min"],
+            log("  %-12s=%-9.3g T_маг=%6.1f  K_e-drop=%6.2f%% (прогонка %6.2f%%%s)  ret_min=%.3f  выж=%s кск=%s нсх=%s "
+                "[%.0fs]%s"
+                % (key, v, r["T_magnet"], 100 * r["ke_drop"], 100 * r["ke_drop_honest"],
+                   "" if r["ke_proxy_ok"] else " РАСХОЖДЕНИЕ", r["ret_min"],
                    r["survived"], r["cascade"], r["em_failed"], time.time() - t, mark))
         report["runs"][key] = rows
 
@@ -139,20 +147,28 @@ def main():
     sm = run_case("smco", k_hyst=0.15, h_out=10.0, sigma_scale=2.0)
     nd = run_case("ndfeb", k_hyst=0.15, h_out=10.0, sigma_scale=2.0)
     report["worst_case"] = {"smco": sm, "ndfeb": nd}
-    log("  SmCo : T_маг=%.1f  K_e-drop=%.2f%%  ret_min=%.3f  каскад=%s"
-        % (sm["T_magnet"], 100 * sm["ke_drop"], sm["ret_min"], sm["cascade"]))
-    log("  NdFeB: T_маг=%.1f  K_e-drop=%.2f%%  ret_min=%.3f  каскад=%s  [%.0fs]"
-        % (nd["T_magnet"], 100 * nd["ke_drop"], nd["ret_min"], nd["cascade"], time.time() - t))
+    log("  SmCo : T_маг=%.1f  K_e-drop=%.2f%% (прогонка %.2f%%)  ret_min=%.3f  каскад=%s"
+        % (sm["T_magnet"], 100 * sm["ke_drop"], 100 * sm["ke_drop_honest"], sm["ret_min"], sm["cascade"]))
+    log("  NdFeB: T_маг=%.1f  K_e-drop=%.2f%% (прогонка %.2f%%)  ret_min=%.3f  каскад=%s  [%.0fs]"
+        % (nd["T_magnet"], 100 * nd["ke_drop"], 100 * nd["ke_drop_honest"], nd["ret_min"], nd["cascade"],
+           time.time() - t))
 
     # ВЕРДИКТ устойчивости
-    drops = [r["ke_drop"] for rows in report["runs"].values() for r in rows]
+    all_rows = [r for rows in report["runs"].values() for r in rows]
+    drops = [r["ke_drop"] for r in all_rows]
+    honest = [r["ke_drop_honest"] for r in all_rows]
+    n_bad = sum(1 for r in all_rows + [base, sm, nd] if not r["ke_proxy_ok"])
     n_demag = sum(1 for d in drops if d > 1e-6)
     report["verdict"] = dict(n_runs=len(drops), n_with_demag=n_demag,
                              ke_drop_min=float(min(drops)), ke_drop_max=float(max(drops)),
+                             ke_drop_honest_min=float(np.nanmin(honest)), ke_drop_honest_max=float(np.nanmax(honest)),
+                             ke_proxy_mismatch=n_bad,
                              smco_intact_worst=bool(sm["ke_drop"] <= 1e-9))
     log("\n" + "=" * 84)
-    log("ВЕРДИКТ: демаг NdFeB в %d из %d вариантов; падение K_e от %.2f%% до %.2f%%"
-        % (n_demag, len(drops), 100 * min(drops), 100 * max(drops)))
+    log("ВЕРДИКТ: демаг NdFeB в %d из %d вариантов; падение K_e от %.2f%% до %.2f%% (прогонка ротора: от %.2f%% до "
+        "%.2f%%; прокси вне допуска в %d прогонах)"
+        % (n_demag, len(drops), 100 * min(drops), 100 * max(drops), 100 * np.nanmin(honest), 100 * np.nanmax(honest),
+           n_bad))
     log("         SmCo в наихудшем варианте %s"
         % ("ЦЕЛ (вывод устойчив)" if sm["ke_drop"] <= 1e-9 else "ПОВРЕЖДЁН (вывод НЕ устойчив!)"))
     log("=" * 84)

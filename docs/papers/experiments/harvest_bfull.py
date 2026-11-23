@@ -5,6 +5,9 @@ worst-case d-ось, горячая среда. Режимы: MODE='smoke' (бы
 
 Запуск:  PYTHONPATH=<repo> python docs/papers/experiments/harvest_bfull.py [smoke|map|full] [steel10|m270] [--picard]
 Выход:   docs/papers/experiments/output_bfull/
+
+Падение K_e каждой точки — прокси (`ke_drop`) и рядом честная прогонка ротора (`ke_drop_honest`, Л-125); точки, где они
+расходятся сверх допуска или прогонка не сошлась, помечены `ke_proxy_ok = false`.
 """
 from __future__ import annotations
 
@@ -75,7 +78,7 @@ def run_point(material, i_peak, T_amb, gamma_elec):
     # выборки, loss_np положений на зубцовое деление; в режиме full — полный оборот
     span, n_rotor = ((CONF["mech_span"], CONF["loss_np"]) if CONF["mech_span"] is not None else
                      minimal_rotor_sweep(params, loaded=True, positions_per_tooth_pitch=CONF["loss_np"]))
-    return run_machine_thermal_demag(
+    res = run_machine_thermal_demag(
         sc, i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=gamma_elec,
         slot_fill=cfg.SLOT_FILL, h=cfg.H_OUT, T_amb=T_amb, h_in=cfg.H_IN, T_frame=T_amb,
         dt=CONF["dt"], n_steps=CONF["n_steps"],
@@ -86,6 +89,7 @@ def run_point(material, i_peak, T_amb, gamma_elec):
         loss_mech_span=span, loss_n_positions=CONF["loss_np"], loss_rotor_n_positions=n_rotor,
         method=METHOD, **cfg.steel_loss_kwargs(STEEL_KIND),
     )
+    return sc, res        # сценарий нужен честному пересчёту падения K_e (summarize)
 
 
 def energy_balance_err(tr):
@@ -96,9 +100,15 @@ def energy_balance_err(tr):
     return float(np.max(np.abs(d[1:] - (lp[2:] - of[2:])) / np.maximum(np.abs(lp[2:]), 1.0)))
 
 
-def summarize(res):
+def summarize(point):
+    sc, res = point
     tr = res.transient
+    # Падение K_e: прокси и честная прогонка ротора рядом (Л-125); сбой прогонки записывается, а не роняет точку.
+    chk = cfg.ke_drop_cross_check_recorded(sc, res)
     return dict(
+        ke_drop_honest=chk["ke_drop_honest"], ke_proxy_rel_err=chk["ke_proxy_rel_err"],
+        ke_proxy_ok=chk["ke_proxy_ok"], **({"ke_check_error": chk["ke_check_error"]} if "ke_check_error" in chk
+                                           else {}),
         T_magnet_max=float(res.T_magnet_max), ke_drop=float(res.torque_constant_drop),
         ret_min=float(res.retention.min()), survived=bool(res.survived),
         runaway=bool(tr.runaway), cascade=bool(tr.magnet_cascade),
@@ -165,6 +175,7 @@ def main():
                     s = summarize(run_point(key, ip, Ta, op_gamma))
                 except Exception as e:      # перегрев за предел модели магнита = результат, не сбой
                     s = dict(error=str(e)[:160], T_magnet_max=float("nan"), ke_drop=float("nan"),
+                             ke_drop_honest=float("nan"), ke_proxy_rel_err=float("nan"), ke_proxy_ok=False,
                              ret_min=float("nan"), survived=False, runaway=True, cascade=False,
                              loss0=float("nan"), loss_end=float("nan"), eb_err=float("nan"),
                              stop="исключение: %s" % str(e)[:80])
@@ -172,14 +183,20 @@ def main():
                 s["T_amb"] = Ta
                 report[key].append(s)
                 done += 1
-                log("  [%2d/%d] %-5s T_ср=%3.0f i=%3.0f: T_mag=%6.1f  K_e-drop=%6.2f%%  ret_min=%.3f"
-                    "  surv=%s run=%s casc=%s не_сошлась=%s  eb=%.0e  [%.0fs]"
-                    % (done, n_pt, tag, Ta, ip, s["T_magnet_max"], 100 * s["ke_drop"], s["ret_min"],
+                log("  [%2d/%d] %-5s T_ср=%3.0f i=%3.0f: T_mag=%6.1f  K_e-drop=%6.2f%% (прогонка %6.2f%%%s)"
+                    "  ret_min=%.3f  surv=%s run=%s casc=%s не_сошлась=%s  eb=%.0e  [%.0fs]"
+                    % (done, n_pt, tag, Ta, ip, s["T_magnet_max"], 100 * s["ke_drop"], 100 * s["ke_drop_honest"],
+                       "" if s["ke_proxy_ok"] else " РАСХОЖДЕНИЕ", s["ret_min"],
                        s["survived"], s["runaway"], s["cascade"], s.get("em_failed"), s["eb_err"],
                        time.time() - t))
         (OUT / ("summary_%s_%s%s.json" % (MODE, STEEL_KIND, SUFFIX))).write_text(   # промежуточное по строкам
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    pts = [s for key in ("ndfeb", "smco") for s in report[key]]
+    bad = [s for s in pts if not s.get("ke_proxy_ok", False)]
+    report["ke_cross_check"] = dict(n_points=len(pts), n_mismatch_or_failed=len(bad))
+    log("Падение K_e — прокси против прогонки ротора (Л-125): расхождение сверх допуска или сбой прогонки в %d из %d "
+        "точек%s" % (len(bad), len(pts), "" if not bad else " — числа этих точек в статью без честного пересчёта не идут"))
     tag_out = "summary_%s_%s%s.json" % (MODE, STEEL_KIND, SUFFIX)
     (OUT / tag_out).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     log("\n[%s сохранён; всего %.0f с]" % (tag_out, time.time() - t0))
