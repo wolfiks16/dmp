@@ -8,7 +8,8 @@
   "runs": {
     "k_hyst": [
       {
-        "T_magnet": 116.72104588170316,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 108.49241160919853,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -19,7 +20,8 @@
         "k_hyst": 0.06
       },
       {
-        "T_magnet": 118.52710834659634,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.11221687827144,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -30,7 +32,8 @@
         "k_hyst": 0.1
       },
       {
-        "T_magnet": 120.78468642771303,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 112.13697346461238,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -43,7 +46,8 @@
     ],
     "mu_r": [
       {
-        "T_magnet": 125.9211526183902,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 116.70217460630052,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -54,7 +58,8 @@
         "mu_r": 200.0
       },
       {
-        "T_magnet": 118.52710834659634,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.11221687827144,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -65,7 +70,8 @@
         "mu_r": 500.0
       },
       {
-        "T_magnet": 116.06242692266507,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 107.96173987364539,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -78,7 +84,8 @@
     ],
     "h_out": [
       {
-        "T_magnet": 119.03499870029293,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.53994914875979,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -89,7 +96,8 @@
         "h_out": 10.0
       },
       {
-        "T_magnet": 118.52710834659634,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.11221687827144,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -100,7 +108,8 @@
         "h_out": 20.0
       },
       {
-        "T_magnet": 117.05457918018931,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 108.87249198515762,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -113,7 +122,8 @@
     ],
     "rho": [
       {
-        "T_magnet": 118.64950496142579,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.21680141803404,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -124,7 +134,8 @@
         "rho": 1.3e-07
       },
       {
-        "T_magnet": 118.52710834659634,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.11221687827144,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -135,7 +146,8 @@
         "rho": 1.4e-07
       },
       {
-        "T_magnet": 118.32821384749865,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 109.94226700115712,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -148,7 +160,8 @@
     ],
     "sigma_scale": [
       {
-        "T_magnet": 112.97021313489357,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 105.62067247332057,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -159,7 +172,8 @@
         "sigma_scale": 0.85
       },
       {
-        "T_magnet": 118.52710834659634,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.11221687827144,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -170,7 +184,8 @@
         "sigma_scale": 1.0
       },
       {
-        "T_magnet": 124.08400355829913,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 114.60376128322218,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -181,9 +196,10 @@
         "sigma_scale": 1.15
       },
       {
-        "T_magnet": 155.57307642461498,
-        "ke_drop": 0.003185486739913812,
-        "ret_min": 0.9114396750100604,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 140.0558462446099,
+        "ke_drop": 0.0,
+        "ret_min": 1.0,
         "survived": true,
         "runaway": false,
         "cascade": false,
@@ -194,7 +210,8 @@
     ],
     "n_seg": [
       {
-        "T_magnet": 118.52710834659634,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 110.11221687827144,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -205,7 +222,8 @@
         "n_seg": 1
       },
       {
-        "T_magnet": 90.74263228808246,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 87.89217974751018,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -216,7 +234,8 @@
         "n_seg": 2
       },
       {
-        "T_magnet": 84.03727398687057,
+        "gamma_deg": 239.17033502123257,
+        "T_magnet": 82.38555637461123,
         "ke_drop": 0.0,
         "ret_min": 1.0,
         "survived": true,
@@ -229,7 +248,8 @@
     ]
   },
   "base_result": {
-    "T_magnet": 118.52710834659634,
+    "gamma_deg": 239.17033502123257,
+    "T_magnet": 110.11221687827144,
     "ke_drop": 0.0,
     "ret_min": 1.0,
     "survived": true,
@@ -240,7 +260,8 @@
   },
   "worst_case": {
     "smco": {
-      "T_magnet": 171.242750323666,
+      "gamma_deg": 239.6853629511434,
+      "T_magnet": 149.97537011366714,
       "ke_drop": 0.0,
       "ret_min": 1.0,
       "survived": true,
@@ -250,9 +271,10 @@
       "stop": "завершено"
     },
     "ndfeb": {
-      "T_magnet": 158.74678011993817,
-      "ke_drop": 0.008146364423938124,
-      "ret_min": 0.8739435817250175,
+      "gamma_deg": 239.17033502123257,
+      "T_magnet": 142.8465137620602,
+      "ke_drop": 0.0,
+      "ret_min": 1.0,
       "survived": true,
       "runaway": false,
       "cascade": false,
@@ -262,9 +284,9 @@
   },
   "verdict": {
     "n_runs": 19,
-    "n_with_demag": 1,
+    "n_with_demag": 0,
     "ke_drop_min": 0.0,
-    "ke_drop_max": 0.003185486739913812,
+    "ke_drop_max": 0.0,
     "smco_intact_worst": true
   }
 }

@@ -72,7 +72,13 @@ class MachineScenario:
 
     # --- машинные величины поверх общего пост-проца ---
     def torque(self, solution: Solution2D) -> float:
-        """Электромагнитный момент [Н·м] = общий Арккио по зазорному кольцу."""
+        """
+        Электромагнитный момент [Н·м] = общий Арккио по зазорному кольцу.
+
+        ⚠ Знак: Арккио даёт момент на тело ВНУТРИ кольца, у аутраннера это статор; момент ротора — с обратным
+        знаком (положительный момент здесь — ротор тянет по часовой). Ось q, на которой он максимален, —
+        `current_angle.max_torque_gamma_sweep` / `current_angle_axes(...).gamma_q` (Л-126).
+        """
         p = self.geometry.params
         return torque_arkkio(solution, p.R_s_out, p.R_mag_in, axial_length=p.axial_length)
 
@@ -99,6 +105,7 @@ class MachineScenario:
         """
         Свип момента по электрическому углу вектора тока γ (кривая d/q): для каждого γ решить
         общую задачу и взять момент. Момент ∝ i_q ⇒ синусоида по γ (макс на q-оси, ноль на d).
+        Оси при этом НЕ на γ = π/2 и 0 (γ — от оси фазы A, Л-126): см. `current_angle`.
         """
         out = np.empty(len(gammas), dtype=float)
         for i, g in enumerate(gammas):

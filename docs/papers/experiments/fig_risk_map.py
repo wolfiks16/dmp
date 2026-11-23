@@ -9,15 +9,18 @@
 (`run_machine_thermal_demag`, ядро НН-1).
 
 Режим совпадает с B-full харвестом (`harvest_bfull.py`, MODE=map, steel10), точка
-T_среды = 130 °C, ток 40 А, рабочая точка q-оси — та, где харвест дал необратимую
+T_среды = 130 °C, ток 40 А, рабочая точка — угол максимума момента (ищется, Л-126; до 2026-11-19 —
+γ = 90° с подписью «q-ось», на деле 0,87 тока по −q и 0,5 по −d) — та, где харвест дал необратимую
 потерю (до аудита: ret_min ≈ 0.665, падение ЭДС-постоянной ≈ 6.3 % — это и стоит в
 fig_risk_map.png / _slide.png). Пересчёт 2026-10-13 на текущем коде (Ньютон = эталон-Пикар,
 `recompute_newton_2026-10-13.md`): сходится по сетке, уровни finer / gap4 / mag4 —
-падение 0.32 / 0.33 / 0.42 %, повреждено 7–8 % объёма магнитов.
+падение 0.32 / 0.33 / 0.42 %, повреждено 7–8 % объёма магнитов. Пересчёт 2026-11-19 в найденной
+рабочей точке (угол максимума момента ≈239.3°, `recompute_axis_q_2026-11-19.md`): 0.78 / 0.86 / 0.93 %,
+повреждено 10–11 %, магнит на 3 °C горячее; уровни coarse / fine не пересчитаны (их npz — ещё при γ = 90°).
 
 ЧТО ПОКАЗАЛ РАЗБОР (числа печатаются, заголовок ставится ПО НИМ):
 главный эффект — разброс МЕЖДУ полюсами (повреждённый объём полюса от 0 до 91 %
-до аудита, от 0 до 35 % после пересчёта 2026-10-13), а не внутри полюса. Причина — сочетание 12 пазов / 14 полюсов: каждый полюс стоит
+до аудита, от 0 до 35 % после пересчёта 2026-10-13, от 0 до 42–45 % в найденной рабочей точке 2026-11-19), а не внутри полюса. Причина — сочетание 12 пазов / 14 полюсов: каждый полюс стоит
 в своём положении относительно поля обмотки. Контроль: картина обязана иметь
 2-кратную симметрию (gcd(12,14) = 2) — проверяется автоматически.
 
@@ -65,7 +68,9 @@ GREEN = "#2FA36B"; AMBER = "#E8A33D"; MUTED = "#5A6B7B"
 MATERIAL, STEEL_KIND = "ndfeb", "steel10"
 MESH, DT, N_STEPS, LOSS_NP = 0.004, 0.5, 90, 12
 T_AMB, I_PEAK = 130.0, 40.0
-GAMMA = math.pi / 2.0                                   # рабочая точка q-оси (MTPA)
+# Угол тока — максимум момента при этом токе и T_среды, ищется на той же сетке (`cfg.max_torque_gamma`, Л-126).
+# До 2026-11-19 здесь стояло γ = π/2 «рабочая точка q-оси (MTPA)» — у 12/14 это не ось q (момент −0,91 против
+# +1,08 Н·м при 41 А), а 0,87 тока по −q и 0,5 тока по −d (размагничивающего).
 N_SLOTS, N_POLES = 12, 14
 AIR_GAP = 1.0e-3                                        # физическая ширина зазора [м]
 
@@ -107,11 +112,11 @@ def build_scenario():
     return params, sc
 
 
-def solve(params, sc):
+def solve(params, sc, gamma):
     # Л-34: под нагрузкой пролёт свипа ротора — период картины токов пазов (у 12/14 — 60°), 12 положений на зубцовое деление
     span, n_rotor = minimal_rotor_sweep(params, loaded=True, positions_per_tooth_pitch=LOSS_NP)
     return run_machine_thermal_demag(
-        sc, i_peak=I_PEAK, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=GAMMA,
+        sc, i_peak=I_PEAK, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=gamma,
         slot_fill=cfg.SLOT_FILL, h=cfg.H_OUT, T_amb=T_AMB, h_in=cfg.H_IN, T_frame=T_AMB,
         dt=DT, n_steps=N_STEPS,
         thermal=cfg.build_thermal_props(MATERIAL, cfg.N_OPER, STEEL_KIND),
@@ -289,9 +294,13 @@ def main():
         print("уровень сетки «%s»: %s; ячеек всего %d, магнита %d"
               % (LEVEL, MESH_BY_REGION or "равномерная %.4f м" % MESH,
                  sc.geometry.mesh.cells.shape[0], nm), flush=True)
-        print("считаю связанную задачу (T_среды=%.0f °C, ток=%.0f А, q-ось)…"
-              % (T_AMB, I_PEAK), flush=True)
-        res = solve(params, sc)
+        op = cfg.max_torque_gamma(sc, i_peak=I_PEAK, T=T_AMB)
+        gamma = float(op.gamma)
+        print("угол максимума момента: γ = %.2f° (геометрическая ось q %.2f°, момент %.3f Н·м)"
+              % (math.degrees(gamma), math.degrees(op.axes.gamma_q), op.torque), flush=True)
+        print("считаю связанную задачу (T_среды=%.0f °C, ток=%.0f А, γ = %.1f°)…"
+              % (T_AMB, I_PEAK, math.degrees(gamma)), flush=True)
+        res = solve(params, sc, gamma)
         ret = np.asarray(res.retention, dtype=float)
         T_mag, ke_drop = float(res.T_magnet_max), float(res.torque_constant_drop)
         tr = res.transient
@@ -300,7 +309,7 @@ def main():
               % (time.time() - t0, METHOD, T_mag, 100 * ke_drop, tr.stop_reason,
                  int(tr.em_iterations.max()), float(tr.em_residual.max())), flush=True)
         np.savez(NPZ, retention=ret, T_mag=T_mag, ke_drop=ke_drop,
-                 T_amb=T_AMB, i_peak=I_PEAK, gamma=GAMMA, method=METHOD,
+                 T_amb=T_AMB, i_peak=I_PEAK, gamma=gamma, method=METHOD,
                  stop=np.array([tr.stop_reason], dtype=object), em_failed=bool(tr.em_failed),
                  cascade=bool(tr.magnet_cascade), t_end=float(tr.times[-1]))
 
@@ -342,7 +351,7 @@ def main():
     fig.subplots_adjust(left=0.10, right=0.98, top=0.935, bottom=0.315)
     cap = ("Каждая ячейка окрашена ФАКТИЧЕСКОЙ долей сохранённой ремнантности из связанного\n"
            "магнитотеплового расчёта с необратимым размагничиванием. Режим: среда %.0f °C, "
-           "ток %.0f А,\nрабочая точка q-оси, магнитопровод «сталь 10», магнит N42SH. "
+           "ток %.0f А,\nугол тока — максимум момента, магнитопровод «сталь 10», магнит N42SH. "
            "Температура магнита %.0f °C,\nпадение ЭДС-постоянной %.1f %%, повреждено "
            "%.0f %% объёма магнитов.\n"
            "\n"

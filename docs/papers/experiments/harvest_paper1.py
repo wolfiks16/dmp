@@ -18,7 +18,8 @@ Results-harvest для Статьи 1 (ядро К6'): воспроизводи�
   S — СВИП нагрузки (Рис. 7): K_e-drop vs i_peak, NdFeB vs SmCo → crossover.
   H — РАЗГОН/траектория (Рис. 4-6): один представительный отказной ток, оба материала.
 
-Объект: дефолтный OutrunnerPMSMParams (12/14, Ø58/30 мм). Режим: worst-case d-ось (γ=0).
+Объект: дефолтный OutrunnerPMSMParams (12/14, Ø58/30 мм). Режим: γ = 0
+(подписывался «worst-case d-ось»; на деле в 30° от оси +d, ток намагничивающий — Л-126).
 Материалы: N42SH (NdFeB) vs КС25ДЦ (представит. Sm2Co17, ориентир ГОСТ 21559-76).
 
 Запуск:  PYTHONPATH=<repo> python docs/papers/experiments/harvest_paper1.py --legacy [--picard]
@@ -53,7 +54,8 @@ from magcore.fem2d.spaces import LagrangeP1Space2D
 MESH = 0.0030
 TURNS = 20.0
 SLOT_FILL = 0.45
-GAMMA = 0.0                      # worst-case d-ось (чисто размагничивающий ток)
+GAMMA = 0.0                      # ⚠ подписано «worst-case d-ось», на деле на 30° от оси +d — НАМАГНИЧИВАЮЩИЙ ток
+                                 # (Л-126); сбор устаревший (`--legacy`), значение не трогается
 
 T_AMB = 40.0                    # тёплый отсек БПЛА
 H_CONV = 50.0                   # слабый обдув (зависание/набор)
@@ -128,7 +130,7 @@ def main():
     t_start = time.time()
 
     log("=" * 78)
-    log("HARVEST Статья 1 (К6'): outrunner 12/14, worst-case d-ось, T_amb=%.0f h=%.0f, магн. задача: %s"
+    log("HARVEST Статья 1 (К6'): outrunner 12/14, γ = 0 (не ось d, Л-126), T_amb=%.0f h=%.0f, магн. задача: %s"
         % (T_AMB, H_CONV, METHOD))
     log("=" * 78)
 
@@ -264,7 +266,7 @@ def make_figures(report):
         s = h[key]
         ax.plot(s["times"], s["T_max"], marker="o", color=c, label=lab)
     ax.set_xlabel("время, с"); ax.set_ylabel("T_max, °C")
-    ax.set_title("Рис.4 Нагрев при i=%.0f A (worst-case d-ось)" % h["i_peak"])
+    ax.set_title("Рис.4 Нагрев при i=%.0f A (γ = 0)" % h["i_peak"])
     ax.legend(); ax.grid(alpha=0.3); fig.tight_layout(); fig.savefig(OUT / "fig4_temperature.png", dpi=140); plt.close(fig)
 
     # Рис. 5 — сохранённая ремнантность (mean/min) во времени
@@ -292,7 +294,7 @@ def make_figures(report):
         ax.axvline(report["crossover_current"], ls="--", color="k", alpha=0.5)
         ax.annotate("crossover\n%.0f A" % report["crossover_current"],
                     (report["crossover_current"], ax.get_ylim()[1] * 0.6), fontsize=9)
-    ax.set_xlabel("i_peak, A (worst-case d-ось)"); ax.set_ylabel("падение K_e, %")
+    ax.set_xlabel("i_peak, A (γ = 0)"); ax.set_ylabel("падение K_e, %")
     ax.set_title("Рис.7 Вердикт материала: crossover SmCo↔NdFeB\n(×=каскад/разгон)")
     ax.legend(fontsize=8); ax.grid(alpha=0.3); fig.tight_layout(); fig.savefig(OUT / "fig7_crossover.png", dpi=140); plt.close(fig)
 

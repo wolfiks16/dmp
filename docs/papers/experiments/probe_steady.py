@@ -42,7 +42,8 @@ from magcore.fem2d.machines.thermal_scenario import run_machine_thermal_demag  #
 
 MESH = 0.004                 # ГРУБАЯ — см. шапку
 DT, N_STEPS = 0.5, 1400      # горизонт 700 с вместо прежних 45 с
-GAMMA = math.pi / 2.0
+# Угол тока — максимум момента для тока и среды (`cfg.max_torque_gamma`, Л-126). До 2026-11-19 — γ = π/2
+# с подписью «q-ось»: у 12/14 это 0,87 тока по −q и 0,5 тока по −d (размагничивающего).
 # Магнитная задача шага: Ньютон (по умолчанию с 2026-10-13); `--picard` — эталон-Пикар для сверки (Л-119).
 METHOD = "picard" if "--picard" in sys.argv else "newton"
 sys.argv = [a for a in sys.argv if a != "--picard"]
@@ -59,8 +60,10 @@ def run(i_peak: float, T_amb: float):
     sc = machine_scenario(params, mag, cfg.STEEL_KINDS["steel10"]["curve"]())
     # Л-34: под нагрузкой пролёт свипа ротора — период картины токов пазов (у 12/14 — 60°), 12 положений на зубцовое деление
     span, n_rotor = minimal_rotor_sweep(params, loaded=True, positions_per_tooth_pitch=12)
+    gamma = cfg.max_torque_gamma(sc, i_peak=i_peak, T=T_amb).gamma
+    print("        угол максимума момента γ = %.1f°" % math.degrees(gamma), flush=True)
     return run_machine_thermal_demag(
-        sc, i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=GAMMA,
+        sc, i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, gamma_elec=gamma,
         slot_fill=cfg.SLOT_FILL, h=cfg.H_OUT, T_amb=T_amb, h_in=cfg.H_IN, T_frame=T_amb,
         dt=DT, n_steps=N_STEPS,
         thermal=cfg.build_thermal_props(MATERIAL, cfg.N_OPER, "steel10"),
@@ -74,7 +77,7 @@ def run(i_peak: float, T_amb: float):
 
 
 def main():
-    print("ПОДБОР УСТАНОВИВШЕГОСЯ РЕЖИМА (%s, сталь 10, q-ось, сетка %s, магн. задача: %s)"
+    print("ПОДБОР УСТАНОВИВШЕГОСЯ РЕЖИМА (%s, сталь 10, угол максимума момента, сетка %s, магн. задача: %s)"
           % (MATERIAL, "СХОДИВШАЯСЯ магнит+зазор 0.5 мм" if FINE else "грубая %.3f м" % MESH, METHOD))
     print("горизонт %.0f с, T_cap = %.0f °C, допуск установления %.3g °C/с"
           % (DT * N_STEPS, cfg.T_CAP, cfg.STEADY_TOL))
