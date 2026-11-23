@@ -87,9 +87,9 @@ def runaway_threshold(space: LagrangeP1Space2D, k, h: float | None = None, *, ro
 def runaway_margin(space: LagrangeP1Space2D, k, loss_sensitivity_cells, *, h: float | None = None,
                    robin=None) -> float:
     """
-    Множитель запаса до теплового разгона λ_min — наименьшее собственное значение (K+R)v = λ·M_s·v,
-    M_s,ij = ∫ s(x)·φ_i·φ_j dx, где s(x) ≥ 0 — чувствительность потерь по ячейкам [Вт/(м³·K)] (для меди
-    `copper_loss_sensitivity(j_loss)`: ноль вне пазов). λ_min > 1 ⇒ стационар существует и устойчив;
+    Множитель запаса до теплового разгона λ_min — наименьшее положительное собственное значение (K+R)v = λ·M_s·v,
+    M_s,ij = ∫ s(x)·φ_i·φ_j dx, где s(x) — чувствительность потерь по ячейкам [Вт/(м³·K)] (для меди
+    `copper_loss_sensitivity(j_loss)` ≥ 0, ноль вне пазов; канал магнита — ≤ 0, см. ниже). λ_min > 1 ⇒ стационар существует и устойчив;
     λ_min ≤ 1 ⇒ разгон; обратная связь, умноженная на λ_min, выводит ровно на порог. Граничные условия —
     те же, что в транзиенте: однородное `h` или готовая краевая матрица `robin` (например, `assemble_robin_multi`
     с h_in к раме и h_out к среде; температуры отсчёта на порог не влияют). Для однородного s по всей области
@@ -98,18 +98,29 @@ def runaway_margin(space: LagrangeP1Space2D, k, loss_sensitivity_cells, *, h: fl
     M_s вырождена вне источника (полуопределена), поэтому λ ищется сдвигом-обращением около нуля:
     (K+R)⁻¹M_s v = (1/λ)·v — наибольшее 1/λ даёт наименьшее λ, бесконечные λ (нуль-пространство M_s) не мешают.
     Без обратной связи (s ≡ 0) разгона нет: λ_min = ∞.
+
+    ЗНАКОПЕРЕМЕННАЯ s (2026-11-19, Л-32). Канал магнита даёт ОТРИЦАТЕЛЬНУЮ обратную связь: с нагревом σ(T) и B_r(T)
+    падают, и вихревые потери магнита убывают (`machines.core_loss_feedback`), а медь — положительную. Тогда M_s
+    знаконеопределена, и сдвиг-обращение по ней неприменимо (ARPACK требует M ≥ 0). Задача берётся обращённой:
+    M_s v = μ·(K+R)v с SPD (K+R) в роли массы; все μ вещественны, устойчивость ⟺ vᵀM_s v < vᵀ(K+R)v ∀v ⟺ μ_max < 1,
+    и λ_min = 1/μ_max — наименьшее ПОЛОЖИТЕЛЬНОЕ собственное значение исходной задачи (отрицательные λ отвечают
+    стабилизирующим направлениям и запаса не ограничивают). μ_max ≤ 0 (обратная связь всюду ≤ 0) — разгона нет, ∞.
+    λ_min — множитель ВСЕЙ обратной связи сразу (медь и магнит вместе).
     """
     s = np.asarray(loss_sensitivity_cells, dtype=float).reshape(-1)
     if s.shape != (space.mesh.n_cells,):
         raise ValueError("loss_sensitivity_cells — по значению на ячейку (n_cells,).")
-    if not np.all(np.isfinite(s)) or np.any(s < 0.0):
-        raise ValueError("чувствительность потерь s(x) должна быть конечной и неотрицательной.")
+    if not np.all(np.isfinite(s)):
+        raise ValueError("чувствительность потерь s(x) должна быть конечной.")
     if not np.any(s > 0.0):
         return float("inf")
     A = thermal_operator(space, k, h, robin=robin)
     Ms = assemble_mass_sparse(space, s)
-    w = eigsh(A, k=1, M=Ms, sigma=0.0, which="LM", return_eigenvectors=False)
-    return float(w[0])
+    if np.all(s >= 0.0):
+        w = eigsh(A, k=1, M=Ms, sigma=0.0, which="LM", return_eigenvectors=False)
+        return float(w[0])
+    mu = float(eigsh(Ms, k=1, M=A, which="LA", return_eigenvectors=False)[0])
+    return float("inf") if mu <= 0.0 else 1.0 / mu
 
 
 def solve_thermal_steady_with_feedback(

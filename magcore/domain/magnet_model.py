@@ -19,6 +19,82 @@ VALIDITY_OUT_OF_MODEL = "вне модели"
 
 
 @dataclass(frozen=True, slots=True)
+class MagnetResistivity:
+    """
+    Удельное электрическое сопротивление спечённого магнита ρ(T) = a + b·T (T в °C) — та линейная форма, в которой
+    его публикуют измерения (Ruoho et al. 2010; Brooks et al. 2024; `docs/sources_registry.md` §2). Нужна вихревым
+    потерям магнита: q_pm ∝ σ(T) = 1/ρ(T) — с нагревом магнит проводит хуже и греется меньше (Л-32).
+
+    НАПРАВЛЕНИЕ — поперёк лёгкой оси (⊥ c). В планарной модели вихревой ток магнита течёт вдоль оси машины z, а
+    намагниченность лежит в плоскости сечения (у SPM — радиальная) ⇒ ток перпендикулярен оси c. Анизотропия ρ у
+    редкоземельных магнитов больше её изменения с температурой (Ruoho 2010), поэтому направление не безразлично.
+
+    Модель даёт ОТНОСИТЕЛЬНУЮ зависимость σ(T)/σ(T_ref) и её логарифмическую производную; абсолютная σ в расчёте
+    потерь задаётся вызывающим (`sigma_pm` при температуре свипа). Вне [T_data_min, T_data_max] — экстраполяция
+    прямой (`in_data_range`); ρ(T) ≤ 0 — вне модели (исключение).
+    """
+
+    rho_0C: float           # a — значение прямой при 0 °C [Ом·м]
+    drho_dT: float          # b — наклон [Ом·м/K]
+    T_data_min: float       # диапазон измерений источника [°C]
+    T_data_max: float
+    source: str             # источник (ссылка — в sources_registry.md §2)
+
+    def __post_init__(self) -> None:
+        for nm, v in (("rho_0C", self.rho_0C), ("drho_dT", self.drho_dT),
+                      ("T_data_min", self.T_data_min), ("T_data_max", self.T_data_max)):
+            if not np.isfinite(v):
+                raise ValueError(f"{nm} must be finite.")
+        if not self.T_data_min < self.T_data_max:
+            raise ValueError("T_data_min must be below T_data_max.")
+        for T in (self.T_data_min, self.T_data_max):
+            if self.rho_0C + self.drho_dT * T <= 0.0:
+                raise ValueError("resistivity must be positive over the data range.")
+
+    def resistivity(self, T):
+        """ρ(T) [Ом·м]; T — скаляр или массив [°C]. ρ ≤ 0 (далеко за данными) — исключение."""
+        rho = self.rho_0C + self.drho_dT * np.asarray(T, dtype=float)
+        if np.any(rho <= 0.0):
+            raise ValueError("ρ(T) ≤ 0: температура вне линейной модели сопротивления магнита.")
+        return rho
+
+    def conductivity(self, T):
+        """σ(T) = 1/ρ(T) [См/м]."""
+        return 1.0 / self.resistivity(T)
+
+    def conductivity_ratio(self, T, T_ref):
+        """σ(T)/σ(T_ref) = ρ(T_ref)/ρ(T) — множитель вихревых потерь магнита при смене температуры."""
+        return self.resistivity(T_ref) / self.resistivity(T)
+
+    def dlog_conductivity_dT(self, T):
+        """d ln σ/dT = −b/ρ(T) [1/K] — вклад σ(T) в чувствительность потерь магнита (≤ 0 при b ≥ 0)."""
+        return -self.drho_dT / self.resistivity(T)
+
+    def in_data_range(self, T) -> bool:
+        """Все ли температуры T внутри диапазона измерений источника (иначе — экстраполяция прямой)."""
+        t = np.asarray(T, dtype=float)
+        return bool(np.all((t >= self.T_data_min) & (t <= self.T_data_max)))
+
+
+# Спечённый Nd2Fe14B, ⊥ лёгкой оси: ρ⊥(T) = 1,25 + 0,92·10⁻³·T мкОм·м, −40…+150 °C; от марки не зависит.
+# Ruoho, Haavisto, Takala, Santa-Nokki, Paju, IEEE Trans. Magn. 46(1):15–20 (2010), DOI 10.1109/TMAG.2009.2027815;
+# дисс. Ruoho, Aalto 2011. Доверие HIGH (sources_registry.md §2). α_ρ(20 °C) = 0,92/1268 ≈ +0,073 %/K.
+NDFEB_SINTERED_RESISTIVITY = MagnetResistivity(
+    rho_0C=1.25e-6, drho_dT=0.92e-9, T_data_min=-40.0, T_data_max=150.0,
+    source="Ruoho et al., IEEE TMAG 46(1):15-20 (2010): sintered NdFeB, perpendicular to c",
+)
+
+# Sm2Co17 (тип 2:17, магнит B), НАМАГНИЧЕННЫЙ, ⊥ оси c: ρ[мкОм·см] = 0,134·T + 73,048 (R² = 0,915), от комнатной
+# до 200 °C. Brooks et al., J. Magn. Magn. Mater. 610:172526 (2024), табл. 5, DOI 10.1016/j.jmmm.2024.172526 (CC BY).
+# Доверие HIGH. α_ρ(20 °C) = 0,134/75,73 ≈ +0,177 %/K — втрое выше прежней подстановки +0,05 %/K (LOW).
+# Взят НАМАГНИЧЕННЫЙ образец (рабочее состояние магнита в машине): у ненамагниченного наклон выше (0,156).
+SM2CO17_RESISTIVITY = MagnetResistivity(
+    rho_0C=73.048e-8, drho_dT=0.134e-8, T_data_min=25.0, T_data_max=200.0,
+    source="Brooks et al., JMMM 610:172526 (2024), Table 5: Sm2Co17 magnet B, magnetised, perpendicular to c",
+)
+
+
+@dataclass(frozen=True, slots=True)
 class AnisotropicBHTMagnet:
     """
     Анизотропный температурно-зависимый магнит B(H,T) (curve-driven, A3).
@@ -78,6 +154,9 @@ class AnisotropicBHTMagnet:
     gamma_Hc: float = 0.6   # темп. коэфф. по коэрцитивности [%/°C] (Hk, HcJ)
     T0: float = 20.0        # опорная температура [°C]
     T_data_max: float | None = None   # верхняя граница достоверных данных марки [°C]; None — не задана
+    # Электрическое сопротивление ρ(T) — для вихревых потерь магнита (Л-32); в закон B(H,T) не входит и поэтому
+    # не входит в `law_key`. None — не задано: расчёт, которому нужна σ(T), требует её явно.
+    resistivity: MagnetResistivity | None = None
 
     def __post_init__(self) -> None:
         e = np.asarray(self.easy_axis, dtype=float).reshape(-1)
@@ -118,6 +197,8 @@ class AnisotropicBHTMagnet:
                     "T_data_max = %g °C не ниже предела линейной модели %g °C: там множитель b(T) или h(T) уже "
                     "≤ 0, и модель с такими данными не согласуется — проверьте коэффициенты марки."
                     % (t, self.temperature_limit()))
+        if self.resistivity is not None and not isinstance(self.resistivity, MagnetResistivity):
+            raise ValueError("resistivity must be a MagnetResistivity or None.")
 
     def law_key(self) -> tuple:
         """
@@ -378,8 +459,12 @@ def magnet_from_datasheet(
     alpha_Br: float = 0.12,
     gamma_Hc: float = 0.6,
     T0: float = 20.0,
+    resistivity: MagnetResistivity | None = None,
 ) -> AnisotropicBHTMagnet:
-    """Магнит из 4 даташит-параметров (СИ). mu_perp по умолчанию = mu_rec (изотропный recoil)."""
+    """
+    Магнит из 4 даташит-параметров (СИ). mu_perp по умолчанию = mu_rec (изотропный recoil). `resistivity` — ρ(T)
+    для вихревых потерь (`MagnetResistivity`), None — не задано.
+    """
     mu_rec = Br / (MU0 * Hcb)
     if mu_perp is None:
         mu_perp = mu_rec
@@ -395,6 +480,7 @@ def magnet_from_datasheet(
         alpha_Br=alpha_Br,
         gamma_Hc=gamma_Hc,
         T0=T0,
+        resistivity=resistivity,
     )
 
 
@@ -410,6 +496,7 @@ def magnet_from_datasheet_cgs(
     alpha_Br: float = 0.12,
     gamma_Hc: float = 0.6,
     T0: float = 20.0,
+    resistivity: MagnetResistivity | None = None,
 ) -> AnisotropicBHTMagnet:
     """Магнит из даташита в CGS (Гс, кЭ). 1 Гс=1e-4 Тл, 1 кЭ=1e6/(4*pi) А/м."""
     return magnet_from_datasheet(
@@ -422,6 +509,7 @@ def magnet_from_datasheet_cgs(
         alpha_Br=alpha_Br,
         gamma_Hc=gamma_Hc,
         T0=T0,
+        resistivity=resistivity,
     )
 
 
@@ -446,7 +534,7 @@ def n42sh_magnet(easy_axis, T0: float = 20.0) -> AnisotropicBHTMagnet:
     return magnet_from_datasheet_cgs(
         "N42SH-representative", "N42SH (representative NdFeB)", easy_axis,
         Br_gauss=12900.0, Hcb_kOe=11.6, Hk_kOe=17.0, Hcj_kOe=20.0,
-        alpha_Br=0.115, gamma_Hc=0.55, T0=T0,
+        alpha_Br=0.115, gamma_Hc=0.55, T0=T0, resistivity=NDFEB_SINTERED_RESISTIVITY,
     )
 
 
@@ -462,7 +550,7 @@ def sm2co17_magnet(easy_axis, T0: float = 20.0) -> AnisotropicBHTMagnet:
     return magnet_from_datasheet(
         "KS25DС-representative", "Sm2Co17 (representative КС25ДЦ)", easy_axis,
         Br=1.05, Hcb=780.0e3, Hk=1100.0e3, Hcj=1600.0e3,
-        alpha_Br=0.030, gamma_Hc=0.20, T0=T0,
+        alpha_Br=0.030, gamma_Hc=0.20, T0=T0, resistivity=SM2CO17_RESISTIVITY,
     )
 
 
@@ -479,7 +567,7 @@ def n35_magnet(easy_axis, T0: float = 20.0) -> AnisotropicBHTMagnet:
     return magnet_from_datasheet_cgs(
         "N35", "N35 (стандартный NdFeB)", easy_axis,
         Br_gauss=11900.0, Hcb_kOe=10.9, Hk_kOe=11.4, Hcj_kOe=12.0,
-        alpha_Br=0.12, gamma_Hc=0.60, T0=T0,
+        alpha_Br=0.12, gamma_Hc=0.60, T0=T0, resistivity=NDFEB_SINTERED_RESISTIVITY,
     )
 
 
@@ -496,5 +584,5 @@ def ks25dts240_magnet(easy_axis, T0: float = 20.0) -> AnisotropicBHTMagnet:
     return magnet_from_datasheet(
         "KS25DTs-240", "Sm2Co17 КС25ДЦ-240 (ГОСТ 21559-76)", easy_axis,
         Br=1.10, Hcb=780.0e3, Hk=1150.0e3, Hcj=1600.0e3,
-        alpha_Br=0.030, gamma_Hc=0.20, T0=T0,
+        alpha_Br=0.030, gamma_Hc=0.20, T0=T0, resistivity=SM2CO17_RESISTIVITY,
     )

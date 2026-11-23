@@ -151,6 +151,65 @@ def test_ring_localized_margin_matches_bessel_and_differs_from_whole_domain_mass
     assert exact > 1.0 > runaway_threshold(space, K_DISK, H_DISK) / s0     # старая формула ошиблась бы в знаке вывода
 
 
+# (в) ЗНАКОПЕРЕМЕННАЯ обратная связь (Л-32, 2026-11-19): медь (s_cu > 0) в круге r < a, магнит с ОТРИЦАТЕЛЬНОЙ
+#     обратной связью (−s_pm: σ(T) и B_r(T) падают с нагревом — меньше вихревых) в кольце a < r < R — как у аутраннера,
+#     где магнит снаружи. Внутри v = J₀(μr), k·μ² = λ·s_cu; в кольце k·Δv = λ·s_pm·v ⇒ v = A·I₀(κr) + B·K₀(κr),
+#     κ = μ·√(s_pm/s_cu); v и v′ непрерывны при r = a; −k·v′(R) = h·v(R); μ — первый положительный корень.
+#     Без канала магнита (s = 0 в кольце, как до 2026-11-19): v = A + B·ln r, B = −μa·J₁(μa).
+
+def _first_root(f, hi=400.0):
+    grid = np.linspace(1e-3, hi, 8001)
+    vals = np.array([f(m) for m in grid])
+    i = int(np.where(np.sign(vals[:-1]) != np.sign(vals[1:]))[0][0])
+    return brentq(f, grid[i], grid[i + 1])
+
+
+def _core_with_negative_shell_mu(a, s_cu, s_pm, R=R_DISK, k=K_DISK, h=H_DISK):
+    from scipy.special import i0, i1, k0, k1
+
+    def f(mu):
+        kap = mu * np.sqrt(s_pm / s_cu)
+        A, B = np.linalg.solve([[i0(kap * a), k0(kap * a)], [kap * i1(kap * a), -kap * k1(kap * a)]],
+                               [j0(mu * a), -mu * j1(mu * a)])
+        return k * kap * (A * i1(kap * R) - B * k1(kap * R)) + h * (A * i0(kap * R) + B * k0(kap * R))
+    return _first_root(f)
+
+
+def _core_only_mu(a, R=R_DISK, k=K_DISK, h=H_DISK):
+    def f(mu):
+        B = -mu * a * j1(mu * a)
+        A = j0(mu * a) - B * np.log(a)
+        return k * B / R + h * (A + B * np.log(R))
+    return _first_root(f)
+
+
+def test_sign_changing_feedback_margin_matches_bessel_and_copper_only_is_wrong():
+    a_frac, s_cu, s_pm = 0.6, 3.0e3, 3.0e3
+    a = a_frac * R_DISK
+    exact = K_DISK * _core_with_negative_shell_mu(a, s_cu, s_pm) ** 2 / s_cu
+    exact_cu = K_DISK * _core_only_mu(a) ** 2 / s_cu
+    errs, errs_cu = [], []
+    for n in (10, 20, 40):
+        disk, space, shell = _ring_disk(n, 4 * n, a_frac)
+        lam = runaway_margin(space, K_DISK, np.where(shell, -s_pm, s_cu), h=H_DISK)
+        lam_cu = runaway_margin(space, K_DISK, np.where(shell, 0.0, s_cu), h=H_DISK)
+        errs.append(abs(lam / exact - 1.0))
+        errs_cu.append(abs(lam_cu / exact_cu - 1.0))
+    for e in (errs, errs_cu):
+        assert e[-1] < 1e-3
+        assert np.log2(e[0] / e[1]) == pytest.approx(2.0, abs=0.2)
+        assert np.log2(e[1] / e[2]) == pytest.approx(2.0, abs=0.2)
+    # НЕГАТИВНЫЙ: без канала магнита порог занижен на 43 % (λ 1,03 против 1,80) — «почти разгон» там, где запас велик
+    assert exact / exact_cu > 1.5
+
+
+def test_feedback_that_is_nowhere_positive_never_runs_away():
+    disk, space, shell = _ring_disk(12, 48)
+    assert runaway_margin(space, K_DISK, np.where(shell, -1.0e3, 0.0), h=H_DISK) == np.inf
+    with pytest.raises(ValueError):
+        runaway_margin(space, K_DISK, np.where(shell, np.nan, 1.0), h=H_DISK)
+
+
 @pytest.mark.parametrize("factor,expect_runaway", [(0.9, False), (1.1, True)])
 def test_localized_margin_predicts_the_coupled_transient(factor, expect_runaway):
     # Порог по меди с ДИФФЕРЕНЦИРОВАННЫМИ ГУ Робена (полуокружности с разными h и T_ref, как расточка/ротор)

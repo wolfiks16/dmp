@@ -22,7 +22,7 @@ from magcore.fem2d.thermal import ImplicitEulerThermalStepper
 #   T^n  →  свойства материалов: кривая магнита B(H,T) при T КАЖДОЙ ячейки и ρ(T) меди
 #        →  магнитостатика с магнитом при местной T (Ньютон с законом магнита в касательной)
 #        →  НЕОБРАТИМОЕ размагничивание: доля r защёлкивается после принятого решения (latch)
-#        →  потери q(T) (медь I²R; крючок для железа/вихревых)
+#        →  потери q(T, магнит) (медь I²R; канал магнита — по принятому состоянию r, T; железо/вихревые)
 #        →  шаг неявного Эйлера по теплу  →  T^{n+1}
 #
 # Отличие от `magneto_thermal.solve_magneto_thermal_demag` (один стационарный проход):
@@ -485,6 +485,7 @@ def solve_coupled_magneto_thermal_transient(
     dirichlet_values=0.0,
     T0=None,
     extra_loss=None,
+    magnet_state_loss=None,
     T_cap: float | None = None,
     method: str = "newton",
     em_relaxation: float = 0.5,
@@ -504,7 +505,7 @@ def solve_coupled_magneto_thermal_transient(
     Тепло: C∂T/∂t − div(k∇T) = q + конвекция h(T−T_amb) (неявный Эйлер, безусловно устойчив).
     Магнит: квазистатическая планарная задача на каждом шаге, магнит при местной температуре
     ячеек, необратимая потеря фиксируется после принятого решения шага.
-    Потери: медь q=ρ(T)·J² (главная положительная обратная связь) + `extra_loss`.
+    Потери: медь q=ρ(T)·J² (главная положительная обратная связь) + `extra_loss` + `magnet_state_loss`.
 
     method    — как решается магнитная задача шага:
                 'newton' (по умолчанию) — метод Ньютона (`solve_nonlinear_2d_newton`) с законом магнита
@@ -534,6 +535,11 @@ def solve_coupled_magneto_thermal_transient(
     magnet    — None ⇒ магнитная часть не решается (чисто тепловая связка, для верификации
                 порога разгона); иначе нужен `magnet_mask` (n_cells,) и ν-модель nu_of_B/nu_init.
     extra_loss— callable(T_cells, em_result|None) -> (n_cells,) [Вт/м³]: железо, вихревые и т.п.
+    magnet_state_loss — callable(T_cells, state) -> (n_cells,) [Вт/м³]: потери, зависящие от ПРИНЯТОГО состояния
+                магнита (`state`: доля r `retention`, рабочее поле `H_par`, температура `T_mag`, `margins()` по его
+                ячейкам `idx`) — канал магнита с обратной связью «магнит ослаб — меньше греется» (Л-32;
+                `machines.core_loss_feedback.CoreLossFeedback`). Вызывается раз на шаг, после того как магнит
+                шага принят и необратимая потеря защёлкнута, — источник следующего шага (уровень 2, §8). Требует magnet.
     T_cap     — порог остановки по перегреву ЛЮБОЙ точки области (класс изоляции обмотки и
                 т.п.); по умолчанию ∞. Предел применимости модели МАГНИТА проверяется отдельно
                 и только по его ячейкам — эти два критерия не следует смешивать.
@@ -640,6 +646,8 @@ def solve_coupled_magneto_thermal_transient(
     # отдельный порог для ОСТАЛЬНОЙ машины (класс изоляции обмотки), и по умолчанию его нет:
     # медь в машине штатно горячее, чем область валидности кривой магнита, и приравнивать
     # одно к другому значило бы останавливать расчёт по чужому критерию.
+    if magnet_state_loss is not None and state is None:
+        raise ValueError("magnet_state_loss зависит от состояния магнита — нужен magnet.")
     T_cap_magnet = magnet.temperature_limit() if magnet is not None else float("inf")
     if T_cap is None:
         T_cap = float("inf")
@@ -814,6 +822,8 @@ def solve_coupled_magneto_thermal_transient(
         q = copper_loss_density(j_loss, T_cells)
         if extra_loss is not None:
             q = q + np.asarray(extra_loss(T_cells, em), dtype=float)
+        if magnet_state_loss is not None:
+            q = q + np.asarray(magnet_state_loss(T_cells, state), dtype=float)
         return q
 
     # СХЕМА ШАГА (расщепление): T^n → магнит при T^n (с памятью) → потери q^n = q(T^n, магнит^n) →
