@@ -484,6 +484,7 @@ def solve_coupled_magneto_thermal_transient(
     dirichlet_dofs=None,
     dirichlet_values=0.0,
     T0=None,
+    retention0=None,
     extra_loss=None,
     magnet_state_loss=None,
     T_cap: float | None = None,
@@ -534,6 +535,10 @@ def solve_coupled_magneto_thermal_transient(
                 J_паз/√k_зап (иначе потери занижены в 1/k_зап ≈ 2 раза).
     magnet    — None ⇒ магнитная часть не решается (чисто тепловая связка, для верификации
                 порога разгона); иначе нужен `magnet_mask` (n_cells,) и ν-модель nu_of_B/nu_init.
+    T0        — начальное узловое поле температуры (ndofs,) или None (= T_amb всюду).
+    retention0 — начальный латч необратимости r по ячейкам магнита (порядок `state.idx`, как у `result.state.retention`)
+                или None (магнит цел). Вместе с T0 = `result.T_hist[-1]` — продолжение прошлого расчёта (тёплый старт:
+                крейсер → пик → крейсер); необратимость сохраняется, r только убывает.
     extra_loss— callable(T_cells, em_result|None) -> (n_cells,) [Вт/м³]: железо, вихревые и т.п.
     magnet_state_loss — callable(T_cells, state) -> (n_cells,) [Вт/м³]: потери, зависящие от ПРИНЯТОГО состояния
                 магнита (`state`: доля r `retention`, рабочее поле `H_par`, температура `T_mag`, `margins()` по его
@@ -641,6 +646,18 @@ def solve_coupled_magneto_thermal_transient(
         if anisotropic_magnet:
             nu0 = state.nu_field(nu0)
         ddofs = space.boundary_dofs() if dirichlet_dofs is None else dirichlet_dofs
+
+    if retention0 is not None:
+        # Тёплый старт: продолжение расчёта из конечного состояния прошлого (латч необратимости r по ячейкам
+        # magnet_mask в порядке state.idx — тот же, что у `result.state.retention`).
+        if state is None:
+            raise ValueError("retention0 задан, а магнита нет.")
+        r0 = np.asarray(retention0, dtype=float).reshape(-1)
+        if r0.shape != state.retention.shape:
+            raise ValueError("retention0: %d значений, у магнита %d ячеек." % (r0.size, state.retention.size))
+        if np.any(r0 <= 0.0) or np.any(r0 > 1.0):
+            raise ValueError("retention0 — доля ремнантности в (0, 1].")
+        state.retention = r0.copy()
 
     # Предел модели магнита проверяется ТОЛЬКО по ячейкам магнита. Глобальный T_cap — это
     # отдельный порог для ОСТАЛЬНОЙ машины (класс изоляции обмотки), и по умолчанию его нет:

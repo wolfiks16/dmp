@@ -1,0 +1,284 @@
+{
+  "steel": "steel10",
+  "smoke": true,
+  "ambients": [
+    130.0
+  ],
+  "regimes": [
+    "peak"
+  ],
+  "checkpoints": [
+    5.0,
+    10.0
+  ],
+  "cruise_max_s": 60.0,
+  "records": [
+    {
+      "material": "ndfeb",
+      "T_amb": 130.0,
+      "regime": "peak",
+      "steel": "steel10",
+      "i_cruise": 41.0,
+      "i_peak": 112.8,
+      "J_peak": 33.0,
+      "regime_duration_s": 20.0,
+      "cruise": {
+        "t": 60.0,
+        "T_magnet": 171.16560568546018,
+        "T_max": 171.334115638482,
+        "ke_drop": 0.11704354400990258,
+        "ke_drop_honest": 0.11757978014768322,
+        "ke_proxy_ok": true,
+        "ret_min": 0.5486169280739699,
+        "loss_w_per_m": 4258.4827877258485,
+        "runaway": false,
+        "cascade": false,
+        "em_failed": false,
+        "stop": "завершено",
+        "at_stage_current": {
+          "i_peak": 41.0,
+          "torque": 0.7712014116060901,
+          "gamma_deg": 236.14448324385532,
+          "efficiency": 0.8156699503317583
+        },
+        "gamma_deg": 239.41129110837068,
+        "steady": 0.0
+      },
+      "peak": [
+        {
+          "t": 5.0,
+          "T_magnet": 175.21556517806872,
+          "T_max": 189.6541088349227,
+          "ke_drop": 0.20421103843174127,
+          "ke_drop_honest": 0.20432750395467347,
+          "ke_proxy_ok": true,
+          "ret_min": 0.4207045061842028,
+          "loss_w_per_m": 10556.517121903176,
+          "runaway": false,
+          "cascade": false,
+          "em_failed": false,
+          "stop": "завершено",
+          "at_stage_current": {
+            "i_peak": 112.8,
+            "torque": 1.8852938164503246,
+            "gamma_deg": 232.30219765461777,
+            "efficiency": 0.8135646438585554
+          },
+          "at_cruise_current": {
+            "i_peak": 41.0,
+            "torque": 0.6919530276160485,
+            "gamma_deg": 236.0785161244433,
+            "efficiency": null
+          },
+          "t_peak": 5.0,
+          "gamma_deg": 233.68597117427987
+        },
+        {
+          "t": 3.5,
+          "T_magnet": 178.03461422039416,
+          "T_max": 200.47177661455575,
+          "ke_drop": 0.24956019305958055,
+          "ke_drop_honest": 0.24937661592529448,
+          "ke_proxy_ok": true,
+          "ret_min": 0.3733798272101535,
+          "loss_w_per_m": 10521.279109608782,
+          "runaway": true,
+          "cascade": false,
+          "em_failed": false,
+          "stop": "тепловой разгон: T=200.5 C достигла порога 200.0 C",
+          "at_stage_current": {
+            "i_peak": 112.8,
+            "torque": 1.7741844211445272,
+            "gamma_deg": 232.51936122572044,
+            "efficiency": 0.8047013985911583
+          },
+          "at_cruise_current": {
+            "i_peak": 41.0,
+            "torque": 0.6473570925908434,
+            "gamma_deg": 233.20011384300017,
+            "efficiency": null
+          },
+          "t_peak": 8.5,
+          "gamma_deg": 234.41250057107638
+        }
+      ],
+      "peak_stopped": "пик прерван на 8.5 с: тепловой разгон: T=200.5 C достигла порога 200.0 C",
+      "recovery": {
+        "t": 8.0,
+        "T_magnet": 178.64677539789943,
+        "T_max": 178.9400435408959,
+        "ke_drop": 0.24396651396291524,
+        "ke_drop_honest": 0.24381325298433532,
+        "ke_proxy_ok": true,
+        "ret_min": 0.4207045061842028,
+        "loss_w_per_m": 3611.8017336640696,
+        "runaway": false,
+        "cascade": false,
+        "em_failed": false,
+        "stop": "установившийся режим: |dT/dt|=0.0306 C/с < допуска 0.05 C/с",
+        "at_stage_current": {
+          "i_peak": 41.0,
+          "torque": 0.6522236637857479,
+          "gamma_deg": 233.70071357754367,
+          "efficiency": 0.8152401824664032
+        },
+        "gamma_deg": 244.51000449168222
+      },
+      "seconds": 1251.6776382923126
+    },
+    {
+      "material": "smco",
+      "T_amb": 130.0,
+      "regime": "peak",
+      "steel": "steel10",
+      "i_cruise": 41.0,
+      "i_peak": 112.8,
+      "J_peak": 33.0,
+      "regime_duration_s": 20.0,
+      "cruise": {
+        "t": 60.0,
+        "T_magnet": 180.5193362920712,
+        "T_max": 180.81869851564977,
+        "ke_drop": 0.0,
+        "ke_drop_honest": 0.0,
+        "ke_proxy_ok": true,
+        "ret_min": 1.0,
+        "loss_w_per_m": 5118.705791753951,
+        "runaway": false,
+        "cascade": false,
+        "em_failed": false,
+        "stop": "завершено",
+        "at_stage_current": {
+          "i_peak": 41.0,
+          "torque": 0.8262527988828271,
+          "gamma_deg": 239.7810521800128,
+          "efficiency": 0.7977425310661607
+        },
+        "gamma_deg": 239.6935744510208,
+        "steady": 0.0
+      },
+      "peak": [
+        {
+          "t": 5.0,
+          "T_magnet": 186.48595276454876,
+          "T_max": 188.44816382305405,
+          "ke_drop": 0.0,
+          "ke_drop_honest": 0.0,
+          "ke_proxy_ok": true,
+          "ret_min": 1.0,
+          "loss_w_per_m": 12024.059286573545,
+          "runaway": false,
+          "cascade": false,
+          "em_failed": false,
+          "stop": "завершено",
+          "at_stage_current": {
+            "i_peak": 112.8,
+            "torque": 2.2515132295478786,
+            "gamma_deg": 238.6817398674429,
+            "efficiency": 0.8206405798902255
+          },
+          "at_cruise_current": {
+            "i_peak": 41.0,
+            "torque": 0.8247242423696217,
+            "gamma_deg": 239.78465150026165,
+            "efficiency": null
+          },
+          "t_peak": 5.0,
+          "gamma_deg": 238.68083890619266
+        },
+        {
+          "t": 4.0,
+          "T_magnet": 190.83842421104794,
+          "T_max": 200.9793516440874,
+          "ke_drop": 0.0,
+          "ke_drop_honest": 0.0,
+          "ke_proxy_ok": true,
+          "ret_min": 1.0,
+          "loss_w_per_m": 12131.478537156094,
+          "runaway": true,
+          "cascade": false,
+          "em_failed": false,
+          "stop": "тепловой разгон: T=201.0 C достигла порога 200.0 C",
+          "at_stage_current": {
+            "i_peak": 112.8,
+            "torque": 2.2485218460718297,
+            "gamma_deg": 238.68116866049897,
+            "efficiency": 0.819130848468562
+          },
+          "at_cruise_current": {
+            "i_peak": 41.0,
+            "torque": 0.8236093266029556,
+            "gamma_deg": 239.78759935019062,
+            "efficiency": null
+          },
+          "t_peak": 9.0,
+          "gamma_deg": 238.6817398674429
+        }
+      ],
+      "peak_stopped": "пик прерван на 9.0 с: тепловой разгон: T=201.0 C достигла порога 200.0 C",
+      "recovery": {
+        "t": 1.0,
+        "T_magnet": 186.813187017013,
+        "T_max": 187.0928393706544,
+        "ke_drop": 0.0,
+        "ke_drop_honest": 0.0,
+        "ke_proxy_ok": true,
+        "ret_min": 1.0,
+        "loss_w_per_m": 5111.556843568771,
+        "runaway": false,
+        "cascade": false,
+        "em_failed": false,
+        "stop": "установившийся режим: |dT/dt|=0.0192 C/с < допуска 0.05 C/с",
+        "at_stage_current": {
+          "i_peak": 41.0,
+          "torque": 0.8246403536220872,
+          "gamma_deg": 239.80396200551516,
+          "efficiency": 0.7976528359529306
+        },
+        "gamma_deg": 239.78465150026165
+      },
+      "seconds": 245.42806601524353
+    }
+  ],
+  "comparison": [
+    {
+      "T_amb": 130.0,
+      "regime": "peak",
+      "i_peak": 112.8,
+      "checkpoints": [
+        {
+          "t_peak": 5.0,
+          "T_mag_nd": 175.21556517806872,
+          "T_mag_sm": 186.48595276454876,
+          "ke_drop_nd": 0.20432750395467347,
+          "ke_drop_sm": 0.0,
+          "torque_peak_nd": 1.8852938164503246,
+          "torque_peak_sm": 2.2515132295478786,
+          "ratio_peak_sm_nd": 1.1942505777625052,
+          "ratio_cruise_hot_sm_nd": 1.1918789418567952,
+          "winner_peak": "SmCo"
+        },
+        {
+          "t_peak": 8.5,
+          "T_mag_nd": 178.03461422039416,
+          "T_mag_sm": 190.83842421104794,
+          "ke_drop_nd": 0.24937661592529448,
+          "ke_drop_sm": 0.0,
+          "torque_peak_nd": 1.7741844211445272,
+          "torque_peak_sm": 2.2485218460718297,
+          "ratio_peak_sm_nd": 1.2673551967169834,
+          "ratio_cruise_hot_sm_nd": 1.2722643128952493,
+          "winner_peak": "SmCo"
+        }
+      ],
+      "t_star_s": 5.0,
+      "cruise_torque_before_nd": 0.7712014116060901,
+      "cruise_torque_after_nd": 0.6522236637857479,
+      "cruise_retained_nd": 0.8457241571011115,
+      "cruise_torque_before_sm": 0.8262527988828271,
+      "cruise_torque_after_sm": 0.8246403536220872,
+      "cruise_retained_sm": 0.9980484843586369,
+      "cruise_after_ratio_sm_nd": 1.2643520917894469
+    }
+  ]
+}

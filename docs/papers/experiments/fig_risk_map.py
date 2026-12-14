@@ -311,7 +311,15 @@ def main():
         np.savez(NPZ, retention=ret, T_mag=T_mag, ke_drop=ke_drop,
                  T_amb=T_AMB, i_peak=I_PEAK, gamma=gamma, method=METHOD,
                  stop=np.array([tr.stop_reason], dtype=object), em_failed=bool(tr.em_failed),
-                 cascade=bool(tr.magnet_cascade), t_end=float(tr.times[-1]))
+                 cascade=bool(tr.magnet_cascade), t_end=float(tr.times[-1]),
+                 # источник ядра следит за магнитом (Л-32): сколько раз карта потерь пересчитана целиком
+                 core_loss_feedback=res.core_loss is not None,
+                 n_core_refreshes=(-1 if res.core_loss is None else int(res.core_loss.n_refreshes)),
+                 seconds=float(time.time() - t0))
+        if res.core_loss is not None:
+            print("  потери ядра — по состоянию магнита (Л-32): полных пересчётов карты %d (%s)"
+                  % (res.core_loss.n_refreshes,
+                     ", ".join(str(e.get("reason")) for e in res.core_loss.refresh_log) or "—"), flush=True)
 
     chk = ke_cross_check(sc, np.asarray(ret, dtype=float), T_mag, ke_drop)
     print("  падение ЭДС-пост.: прокси %.2f %%, прогонка ротора %.2f %% (прокси/прогонка − 1 = %+.1f %%) — %s"

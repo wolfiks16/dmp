@@ -294,3 +294,34 @@ def test_newton_and_picard_solve_the_same_step_on_the_machine():
         new_loss.append(bool(np.any(newton.retention < before)))
         a_prev = em_n.a
     assert all(new_loss[:3]) and not new_loss[3]           # потеря при нагреве, при остывании — нет
+
+
+# ------------------------------------------------- тёплый старт: крейсер → пик → крейсер
+
+def test_warm_start_continues_the_same_trajectory():
+    # Продолжение из конечного состояния (поле T + латч r) — ТА ЖЕ траектория, что расчёт без остановки:
+    # 4 шага подряд = 2 шага, затем 2 из (T_hist[-1], retention). Иначе сценарий «крейсер → пик → крейсер»
+    # склеивал бы этапы с разрывом. Режим — с необратимой потерей уже на первых шагах (иначе r не проверяется).
+    sc = _scenario()
+    kw = dict(HOT, i_peak=60.0)
+    full = run_machine_thermal_demag(sc, **dict(kw, n_steps=4))
+    first = run_machine_thermal_demag(sc, **dict(kw, n_steps=2))
+    assert first.retention.min() < 1.0                       # предпосылка: латч уже не единица
+    rest = run_machine_thermal_demag(sc, **dict(kw, n_steps=2, T0=first.transient.T_hist[-1]),
+                                     retention0=first.retention)
+    assert full.transient.em_converged and rest.transient.em_converged
+    np.testing.assert_allclose(rest.transient.T_hist[-1], full.transient.T_hist[-1], rtol=0, atol=1e-8)
+    np.testing.assert_allclose(rest.retention, full.retention, rtol=0, atol=1e-10)
+    # необратимость: продолжение не «лечит» магнит
+    assert np.all(rest.retention <= first.retention + 1e-15)
+
+
+def test_warm_start_rejects_wrong_shapes():
+    sc = _scenario()
+    with pytest.raises(ValueError, match="T0-поле"):
+        run_machine_thermal_demag(sc, **dict(HOT, i_peak=30.0, n_steps=1, T0=np.full(5, 150.0)))
+    n_mag = int(np.count_nonzero(sc.geometry.mask(Region.MAGNET)))
+    with pytest.raises(ValueError, match="retention0"):
+        run_machine_thermal_demag(sc, **dict(HOT, i_peak=30.0, n_steps=1), retention0=np.ones(n_mag + 1))
+    with pytest.raises(ValueError, match="retention0"):
+        run_machine_thermal_demag(sc, **dict(HOT, i_peak=30.0, n_steps=1), retention0=np.zeros(n_mag))

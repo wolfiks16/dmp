@@ -360,7 +360,7 @@ def run_machine_thermal_demag(
     dt: float,
     n_steps: int,
     thermal: MachineThermalProperties | None = None,
-    T0: float | None = None,
+    T0: "float | np.ndarray | None" = None,
     method: str = "newton",
     em_relaxation: float = 0.1,
     em_max_iter: int | None = None,
@@ -444,7 +444,17 @@ def run_machine_thermal_demag(
     )
 
     space = LagrangeP1Space2D(geometry.mesh)
-    T_start = None if T0 is None else np.full(space.ndofs, float(T0), dtype=float)
+    # T0 — число (равномерный старт) или узловое поле (ndofs,) — тёплый старт из конца прошлого расчёта
+    # (`result.transient.T_hist[-1]`, вместе с `retention0=result.retention`).
+    T0_field = T0 is not None and np.ndim(T0) > 0
+    if T0 is None:
+        T_start = None
+    elif T0_field:
+        T_start = np.asarray(T0, dtype=float).reshape(-1).copy()
+        if T_start.size != space.ndofs:
+            raise ValueError("T0-поле: %d значений, узлов сетки %d." % (T_start.size, space.ndofs))
+    else:
+        T_start = np.full(space.ndofs, float(T0), dtype=float)
     robin = _machine_robin(space, geometry, h=h, h_in=h_in, T_amb=T_amb, T_frame=T_frame)
 
     # P-B5 + Л-32: потери ядра (сталь статора + ротор-сторона) — источник, следящий за состоянием магнита.
@@ -461,7 +471,10 @@ def run_machine_thermal_demag(
                     "core_losses=True: у магнита нет модели σ(T) (`resistivity`), а вихревые магнита от неё зависят "
                     "(Л-32). Задайте magnet_resistivity= (magnet_model.MagnetResistivity) или core_loss_feedback=False "
                     "(замороженная карта — только для абляции).")
-        T_pre = float(T_amb if T0 is None else T0)
+        # T_pre — температура, при которой задана `sigma_pm` и строится начальная карта ядра. При тёплом старте (T0-поле)
+        # это T_amb: σ передаётся при T_amb, а карта при первом же шаге пересчитывается по фактическому состоянию магнита
+        # (триггер отклонения T/r от опорных, `core_loss_triggers`).
+        T_pre = float(T_amb if (T0 is None or T0_field) else T0)
         sweep_kw = dict(
             speed_rpm=speed_rpm, i_peak=i_peak, gamma_elec=gamma_elec, turns_per_slot=turns_per_slot,
             sigma_pm=sigma_pm, magnet_seg_width=magnet_seg_width, steinmetz=steinmetz,

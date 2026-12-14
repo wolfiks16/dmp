@@ -5,6 +5,7 @@ P-B7 — B-full харвест Статьи 1: собранный пред-ре�
 Режимы: MODE='smoke' (быстрая проверка сборки) / 'map' (карта) / 'full' (свип).
 
 Запуск:  PYTHONPATH=<repo> python docs/papers/experiments/harvest_bfull.py [smoke|map|full] [steel10|m270] [--picard]
+         [--jobs=N]   (N процессов по точкам карты; точки независимы, результат тот же, порядок записей — прежний)
 Выход:   docs/papers/experiments/output_bfull/
 
 Падение K_e каждой точки — прокси (`ke_drop`) и рядом честная прогонка ротора (`ke_drop_honest`, Л-125); точки, где они
@@ -32,14 +33,15 @@ from magcore.domain.steel_curves import m270_35a_bh_curve
 from magcore.fem2d.machines.magnet_loss import magnet_segment_width, minimal_rotor_sweep
 from magcore.fem2d.machines.pmsm_outrunner import OutrunnerPMSMParams
 from magcore.fem2d.machines.scenario import machine_scenario
-from magcore.fem2d.machines.thermal_scenario import run_machine_thermal_demag
+from magcore.fem2d.machines.thermal_scenario import machine_runaway_margin, run_machine_thermal_demag
 from magcore.fem2d.runaway import runaway_threshold
 from magcore.fem2d.spaces import LagrangeP1Space2D
 
 # Магнитная задача шага: Ньютон (по умолчанию с 2026-10-13); `--picard` — эталон-Пикар для сверки
 # (Л-119), сводка — с суффиксом _picard.
 METHOD = "picard" if "--picard" in sys.argv else "newton"
-_ARGS = [a for a in sys.argv[1:] if a != "--picard"]
+JOBS = next((int(a.split("=", 1)[1]) for a in sys.argv[1:] if a.startswith("--jobs=")), 1)
+_ARGS = [a for a in sys.argv[1:] if a != "--picard" and not a.startswith("--jobs=")]
 MODE = _ARGS[0] if len(_ARGS) > 0 else "smoke"
 STEEL_KIND = _ARGS[1] if len(_ARGS) > 1 else "steel10"   # магнитопровод: steel10|m270
 SUFFIX = "_picard" if METHOD == "picard" else ""
@@ -105,6 +107,27 @@ def energy_balance_err(tr):
     return float(np.max(np.abs(d[1:] - (lp[2:] - of[2:])) / np.maximum(np.abs(lp[2:]), 1.0)))
 
 
+def core_loss_summary(sc, res, material, i_peak):
+    """Источник ядра с обратной связью (Л-32): сколько было полных пересчётов карты, вышла ли σ(T) магнита за данные
+    источника, и запас до теплового разгона — по одной меди и с каналом магнита (∂q/∂T по состоянию конца расчёта,
+    `machine_runaway_margin(magnet_loss_sensitivity=…)`)."""
+    fb = res.core_loss
+    if fb is None:
+        return dict(core_loss_feedback=False)
+    kw = dict(i_peak=i_peak, turns_per_slot=cfg.TURNS_PER_SLOT, slot_fill=cfg.SLOT_FILL, h=cfg.H_OUT, h_in=cfg.H_IN,
+              thermal=cfg.build_thermal_props(material, cfg.N_OPER, STEEL_KIND))
+    out = dict(core_loss_feedback=True, n_core_refreshes=int(fb.n_refreshes),
+               core_refresh_reasons=[str(e.get("reason")) for e in fb.refresh_log],
+               sigma_extrapolated=bool(fb.sigma_extrapolated))
+    try:
+        out["lambda_copper"] = float(machine_runaway_margin(sc, **kw))
+        out["lambda_copper_and_magnet"] = float(machine_runaway_margin(
+            sc, magnet_loss_sensitivity=fb.sensitivity(), **kw))
+    except Exception as e:          # запас — диагностика; его сбой не роняет точку, а записывается
+        out["lambda_error"] = str(e)[:160]
+    return out
+
+
 def summarize(point):
     sc, res = point
     tr = res.transient
@@ -130,6 +153,29 @@ def summarize(point):
 
 def log(*a):
     print(*a, flush=True)
+
+
+def _point_task(task):
+    """Одна точка карты целиком (транзиент + сводка); исключение — результат точки, а не сбой сбора."""
+    Ta, ip, tag, key = task
+    t = time.time()
+    try:
+        sc, res, op = run_point(key, ip, Ta)
+        s = summarize((sc, res))
+        s.update(core_loss_summary(sc, res, key, ip))
+        s["op_gamma_deg"] = math.degrees(op.gamma)
+        s["op_torque0"] = float(op.torque)
+        s["op_shift_from_geometric_q_deg"] = math.degrees(op.shift_from_geometric_q)
+    except Exception as e:      # перегрев за предел модели магнита = результат, не сбой
+        s = dict(error=str(e)[:160], T_magnet_max=float("nan"), ke_drop=float("nan"),
+                 ke_drop_honest=float("nan"), ke_proxy_rel_err=float("nan"), ke_proxy_ok=False,
+                 ret_min=float("nan"), survived=False, runaway=True, cascade=False,
+                 loss0=float("nan"), loss_end=float("nan"), eb_err=float("nan"),
+                 stop="исключение: %s" % str(e)[:80])
+    s["i_peak"] = ip
+    s["T_amb"] = Ta
+    s["seconds"] = time.time() - t
+    return s
 
 
 def main():
@@ -173,35 +219,33 @@ def main():
     # свип: среда × ток × материал (в smoke/full — одна среда)
     n_pt = len(CONF["ambients"]) * len(CONF["currents"]) * 2
     done = 0
-    for Ta in CONF["ambients"]:
-        for ip in CONF["currents"]:
-            for tag, key in (("NdFeB", "ndfeb"), ("SmCo", "smco")):
-                t = time.time()
-                try:
-                    sc, res, op = run_point(key, ip, Ta)
-                    s = summarize((sc, res))
-                    s["op_gamma_deg"] = math.degrees(op.gamma)
-                    s["op_torque0"] = float(op.torque)
-                    s["op_shift_from_geometric_q_deg"] = math.degrees(op.shift_from_geometric_q)
-                except Exception as e:      # перегрев за предел модели магнита = результат, не сбой
-                    s = dict(error=str(e)[:160], T_magnet_max=float("nan"), ke_drop=float("nan"),
-                             ke_drop_honest=float("nan"), ke_proxy_rel_err=float("nan"), ke_proxy_ok=False,
-                             ret_min=float("nan"), survived=False, runaway=True, cascade=False,
-                             loss0=float("nan"), loss_end=float("nan"), eb_err=float("nan"),
-                             stop="исключение: %s" % str(e)[:80])
-                s["i_peak"] = ip
-                s["T_amb"] = Ta
-                report[key].append(s)
-                done += 1
-                log("  [%2d/%d] %-5s T_ср=%3.0f i=%3.0f γ=%5.1f°: T_mag=%6.1f  K_e-drop=%6.2f%% (прогонка %6.2f%%%s)"
-                    "  ret_min=%.3f  surv=%s run=%s casc=%s не_сошлась=%s  eb=%.0e  [%.0fs]"
-                    % (done, n_pt, tag, Ta, ip, s.get("op_gamma_deg", float("nan")), s["T_magnet_max"],
-                       100 * s["ke_drop"], 100 * s["ke_drop_honest"],
-                       "" if s["ke_proxy_ok"] else " РАСХОЖДЕНИЕ", s["ret_min"],
-                       s["survived"], s["runaway"], s["cascade"], s.get("em_failed"), s["eb_err"],
-                       time.time() - t))
-        (OUT / ("summary_%s_%s%s.json" % (MODE, STEEL_KIND, SUFFIX))).write_text(   # промежуточное по строкам
+    tasks = [(Ta, ip, tag, key) for Ta in CONF["ambients"] for ip in CONF["currents"]
+             for tag, key in (("NdFeB", "ndfeb"), ("SmCo", "smco"))]
+    if JOBS > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        log("V. %d процессов по точкам" % JOBS)
+        pool = ProcessPoolExecutor(max_workers=JOBS)
+        # горячие точки (повреждение, полные пересчёты потерь по колену — Л-32) — самые долгие: в очередь первыми;
+        # в сводку точки идут в прежнем порядке
+        futs = {i: pool.submit(_point_task, tasks[i])
+                for i in sorted(range(len(tasks)), key=lambda i: (-tasks[i][0], -tasks[i][1]))}
+        results = (futs[i].result() for i in range(len(tasks)))
+    else:
+        pool, results = None, map(_point_task, tasks)
+    for (Ta, ip, tag, key), s in zip(tasks, results):
+        report[key].append(s)
+        done += 1
+        log("  [%2d/%d] %-5s T_ср=%3.0f i=%3.0f γ=%5.1f°: T_mag=%6.1f  K_e-drop=%6.2f%% (прогонка %6.2f%%%s)"
+            "  ret_min=%.3f  surv=%s run=%s casc=%s не_сошлась=%s  eb=%.0e  [%.0fs]"
+            % (done, n_pt, tag, Ta, ip, s.get("op_gamma_deg", float("nan")), s["T_magnet_max"],
+               100 * s["ke_drop"], 100 * s["ke_drop_honest"],
+               "" if s["ke_proxy_ok"] else " РАСХОЖДЕНИЕ", s["ret_min"],
+               s["survived"], s["runaway"], s["cascade"], s.get("em_failed"), s["eb_err"],
+               s["seconds"]))
+        (OUT / ("summary_%s_%s%s.json" % (MODE, STEEL_KIND, SUFFIX))).write_text(   # промежуточное
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if pool is not None:
+        pool.shutdown()
 
     pts = [s for key in ("ndfeb", "smco") for s in report[key]]
     bad = [s for s in pts if not s.get("ke_proxy_ok", False)]
