@@ -279,8 +279,13 @@ def trace_section_lines(field: ScalarField3D, point, normal, *, n_lines: int = 6
     def too_close(q, dist):
         return tree is not None and float(tree.query(q)[0]) < dist
 
-    def run(start_cell, start_lam, start_p, sign):
-        """Одна ветвь линии: точки, |B| в них и доли поля, выходящие из плоскости."""
+    def run(start_cell, start_lam, start_p, sign, other=None):
+        """
+        Одна ветвь линии: точки, |B| в них и доли поля, выходящие из плоскости. Замкнутая линия (петля вокруг
+        магнита короче max_length) останавливается, вернувшись к своему началу или к уже построенной другой
+        ветви `other` — иначе она обходит петлю много раз по одному месту и рисуется жгутом.
+        """
+        own = cKDTree(other) if other is not None and len(other) > 1 else None
         pts, vals, outs = [start_p.copy()], [], []
         c, l, p = int(start_cell), start_lam, start_p.copy()
         mag, d, frac = in_plane(c, l)
@@ -307,6 +312,11 @@ def trace_section_lines(field: ScalarField3D, point, normal, *, n_lines: int = 6
             outs.append(frac)
             if total > max_length or too_close(p, d_test):
                 break
+            if total > d_sep:                               # ушли от начала — проверяем замыкание петли
+                if float(np.linalg.norm(p - start_p)) < d_test:
+                    break
+                if own is not None and float(own.query(p)[0]) < d_test:
+                    break
         return np.array(pts), np.array(vals), np.array(outs)
 
     lines, values, fracs = [], [], []
@@ -317,7 +327,7 @@ def trace_section_lines(field: ScalarField3D, point, normal, *, n_lines: int = 6
         if too_close(q, d_sep):
             continue
         fwd, vf, of = run(cells[i], lam[i], q, 1.0)
-        bwd, vb, ob = run(cells[i], lam[i], q, -1.0)
+        bwd, vb, ob = run(cells[i], lam[i], q, -1.0, other=fwd)
         join = (lambda a, b: np.concatenate([a[::-1], b[1:]]) if b.shape[0] > 1 else a[::-1])
         pts, val, frac = join(bwd, fwd), join(vb, vf), join(ob, of)
         if pts.shape[0] < 3:

@@ -135,6 +135,14 @@ body :focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-ra
 .vmenu .vmenu.nested::before{content:'';position:absolute;left:-12px;top:0;bottom:0;width:12px}   /* мостик для мыши */
 .vmenu-sub:hover>.vmenu.nested,.vmenu-sub:focus-within>.vmenu.nested{display:block}
 .vmenu-parent .chev{width:8px;height:8px;flex:0 0 8px;margin-left:auto}
+/* панель с ползунками в выпадающем меню (стрелки силовых линий) */
+.vmenu.vpanel{min-width:250px;padding:8px 10px}
+.vpanel .vp-h{font:600 11px/1 var(--ui);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:2px 0 8px}
+.vpanel .vp-row{display:grid;grid-template-columns:64px 1fr 44px;align-items:center;gap:8px;height:28px;font:600 12px/1 var(--ui);color:var(--text)}
+.vpanel .vp-row input{width:100%}
+.vpanel .vp-row output{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+.vmenu.vpanel button.vp-reset{width:auto;height:26px;margin:6px 0 0 auto;padding:0 10px;border:1px solid var(--line2)}
+.vmenu.vpanel button.vp-reset::before{display:none}
 .rseg.meas button{width:30px;height:24px;padding:0;display:inline-grid;place-items:center}.rseg.meas svg{width:18px;height:18px;display:block;pointer-events:none}
 .rseg.meas .motor-only{display:none}.rseg.meas.motor .motor-only{display:inline-grid}#res-tools .motor-only{display:none}#res-tools.motor .motor-only{display:flex}.rseg.meas.free2d .no-free2d,#res-tools.free2d .no-free2d{display:none}
 .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.row3 .field{margin-bottom:8px}.tool-h{margin:2px 0 10px}
@@ -560,6 +568,13 @@ details.why[open]>summary::before{content:'▾ '}details.why .hint{margin:6px 0 
               <label class="tg ic" title="Силовые линии индукции B: между соседними линиями одинаковый поток"><input type="checkbox" id="v-lines"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10c2.5-6 12.5-6 15 0M5.5 10c1.5-3 7.5-3 9 0M2.5 10c2.5 6 12.5 6 15 0M5.5 10c1.5 3 7.5 3 9 0"/></svg><span>силовые линии</span></label>
               <label class="tg ic d3" id="vt-seclines" title="Силовые линии в плоскости разреза: настоящие линии поля там, где поле лежит в плоскости (доля выхода из плоскости пишется в строке состояния), иначе — проекция"><input type="checkbox" id="v-seclines"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 14.5 6.5 5.5h11l-4 9z"/><path d="M6 12c1.8-3.6 5.4-3.6 7.2-.8"/></svg><span>силовые линии на разрезе</span></label>
               <input class="num" id="v-lines-n" value="24" title="Сколько силовых линий строить" aria-label="Число силовых линий">
+              <div class="vmenu-wrap d3"><button class="ib ib-dd" id="v-arrows-btn" title="Стрелки на силовых линиях: размер и густота" aria-label="Стрелки на силовых линиях"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10h9"/><path d="M10.5 5.5 16.5 10l-6 4.5z" fill="currentColor"/></svg><svg class="chev" viewBox="0 0 8 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 5 4 2.5 6.5 5"/></svg></button>
+                <div class="vmenu up vpanel" id="v-arrows-menu" role="dialog" aria-label="Стрелки на силовых линиях" hidden>
+                  <div class="vp-h">Стрелки на силовых линиях</div>
+                  <label class="vp-row" title="Размер стрелок относительно обычного"><span>Размер</span><input type="range" id="v-arrow" min="25" max="300" step="5" value="100" aria-label="Размер стрелок"><output id="v-arrow-o">100 %</output></label>
+                  <label class="vp-row" title="Сколько стрелок ставить вдоль линий относительно обычного"><span>Густота</span><input type="range" id="v-arrow-d" min="25" max="300" step="5" value="100" aria-label="Густота стрелок"><output id="v-arrow-d-o">100 %</output></label>
+                  <button type="button" class="vp-reset" id="v-arrow-reset">Сбросить</button>
+                </div></div>
             </span>
           </div>
           <div class="vgrp">

@@ -57,7 +57,14 @@ function fmt(v, d = 3) {
   if (a !== 0 && (a < 1e-3 || a >= 1e5)) return v.toExponential(2);
   return String(+v.toFixed(d));
 }
-function V() { if (!S.viewer) S.viewer = new Viewer3D($('v3d'), { onPick: k => select(idxOf(k)) }); return S.viewer; }
+function V() {
+  if (!S.viewer) {
+    S.viewer = new Viewer3D($('v3d'), { onPick: k => select(idxOf(k)) });
+    S.viewer.arrowScale = +$('v-arrow').value / 100 || 1;             // размер и густота стрелок с ползунков
+    S.viewer.arrowDensity = +$('v-arrow-d').value / 100 || 1;
+  }
+  return S.viewer;
+}
 function showErr(msg) {
   const e = $('g3-err'); if (e) { e.textContent = msg; e.style.display = msg ? 'block' : 'none'; }
   if (msg) setConv('c', '● ' + msg);
@@ -1052,6 +1059,26 @@ function bindUI() {
   $('v-mag').addEventListener('change', e => { if (MODE !== 'objects3d') return; S.showArrows = e.target.checked; if (S.active) updateArrows(); });
   $('v-lines').addEventListener('change', e => { if (MODE !== 'objects3d') return; S.showLines = e.target.checked; if (S.active) updateLines(); });
   $('v-seclines').addEventListener('change', e => { S.showSecLines = e.target.checked; if (S.active) updateLines(); });
+  // стрелки на силовых линиях (меню у числа линий): размер и густота, запоминаются в браузере; линии при
+  // этом не пересчитываются
+  const ARW = [['v-arrow', 'mf.arrowScale'], ['v-arrow-d', 'mf.arrowDensity']];
+  const arrowsShow = () => {
+    for (const [id] of ARW) $(id + '-o').textContent = $(id).value + ' %';
+    if (S.viewer) S.viewer.setArrowStyle(+$('v-arrow').value / 100, +$('v-arrow-d').value / 100);
+  };
+  for (const [id, key] of ARW) {
+    try { const k = +localStorage.getItem(key); if (k >= 0.25 && k <= 3) $(id).value = Math.round(k * 100); } catch (e) { /* без хранилища — по умолчанию */ }
+    $(id).addEventListener('input', () => {
+      try { localStorage.setItem(key, String(+$(id).value / 100)); } catch (e) { /* не сохранилось — не страшно */ }
+      arrowsShow();
+    });
+  }
+  $('v-arrow-reset').addEventListener('click', () => {
+    for (const [id, key] of ARW) { $(id).value = 100; try { localStorage.removeItem(key); } catch (e) { /* нет хранилища */ } }
+    arrowsShow();
+  });
+  Menu.bind($('v-arrows-btn'), $('v-arrows-menu'), () => {});
+  arrowsShow();
   $('v-lines-n').addEventListener('change', () => {
     if (MODE !== 'objects3d') return;
     const x = Math.round(+$('v-lines-n').value);

@@ -14,10 +14,12 @@ const CSSV = (k, d) => getComputedStyle(document.documentElement).getPropertyVal
 const hex = s => new THREE.Color(s).getHex();
 const AXIS_COL = ['#e5544e', '#42c25a', '#4d8bff'];                // X, Y, Z — как у тройки осей в углу
 const GHOST = 0.28;                          // яркость участков осей, скрытых телами (как невидимые линии в CAD)
-let BG, EDGE, EDGE_SEL, BODY_AXIS, BODY_AXIS_SEL, ARROW, LABEL, LABEL_HALO, PROBE;
+let BG, EDGE, EDGE_SEL, BODY_AXIS, BODY_AXIS_SEL, ARROW, LABEL, LABEL_HALO, PROBE, OUTLINE, INK;
 function readTheme() {
   BG = hex(CSSV('--cv-bg', '#0a0f18'));
   EDGE = hex(CSSV('--v3-edge', '#0b111b')); EDGE_SEL = hex(CSSV('--cv-sel', '#2fd39c'));
+  OUTLINE = hex(CSSV('--cv-outline', '#a3aeb7'));   // рёбра тел, пока показаны силовые линии — светлее обычных
+  INK = hex(CSSV('--cv-ink', '#e6ebef'));           // контур тел на разрезе: светлая линия поверх тёмной каймы
   BODY_AXIS = hex(CSSV('--v3-body-axis', '#8a9cc0')); BODY_AXIS_SEL = EDGE_SEL;
   ARROW = hex(CSSV('--cv-arrow', '#f2f5fa'));   // стрелки намагничивания — один цвет: полюса цветом не подсвечиваются
   LABEL = CSSV('--cv-label', '#c8d4ea'); LABEL_HALO = CSSV('--v3-halo', 'rgba(10,15,24,0.92)');
@@ -57,7 +59,8 @@ export class Viewer3D {
     this.clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0); this.clipOn = false;
     this.axes = new THREE.Group(); this.bodyAxes = new THREE.Group(); this.arrows = new THREE.Group();
     this.lines = new THREE.Group(); this.probe = new THREE.Group(); this.probeMats = []; this._probeDef = null;
-    this.scene.add(this.axes, this.bodyAxes, this.arrows, this.lines, this.probe);
+    this.contours = new THREE.Group(); this.contourMats = [];
+    this.scene.add(this.axes, this.bodyAxes, this.arrows, this.lines, this.probe, this.contours);
     this.bodyAxisList = []; this.arrowList = []; this.lineMats = [];
     this._gizmo();
     this.ray = new THREE.Raycaster(); this._down = null;
@@ -89,7 +92,7 @@ export class Viewer3D {
       this.group.add(mesh, edges);
       this.items.set(o.key, { mesh, edges, base });
     }
-    this._state();
+    this._buildContours();
     if (keepView && this._fitted) this.render(); else this.fit();
   }
 
@@ -113,7 +116,7 @@ export class Viewer3D {
   setSelected(key) { this.selected = key; this._state(); this._buildBodyAxes(); this.render(); }
   setVisible(key, v) {
     const it = this.items.get(key);
-    if (it) { it.mesh.visible = it.edges.visible = !!v; this._buildBodyAxes(); this._buildArrows(); this.render(); }
+    if (it) { it.mesh.visible = it.edges.visible = !!v; this._buildBodyAxes(); this._buildArrows(); this._buildContours(); this.render(); }
   }
   setOpacity(a) { this.opacity = Math.max(0.05, Math.min(1, a)); this._state(); this.render(); }
 
@@ -124,7 +127,7 @@ export class Viewer3D {
       const e = new THREE.Vector3(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
       this.clip.set(flip ? e : e.negate(), flip ? -pos : pos);        // видно там, где n·x + c ≥ 0
     }
-    this._state(); this.render();
+    this._buildContours(); this._state(); this.render();
   }
 
   // Заливка разреза: треугольники (мм) и цвет на треугольник (sRGB 0…255); null — убрать.
@@ -138,7 +141,52 @@ export class Viewer3D {
       this.scene.add(this.section);
       this.setSectionColors(rgb);
     }
+    this._buildContours();
     this.render();
+  }
+
+  // Контур тел на разрезе: пересечение поверхности каждого видимого тела с секущей плоскостью — толстая
+  // светлая линия с тёмной каймой (видна на любой заливке), чуть впереди плоскости к смотрящему. Строится,
+  // пока есть разрез с заливкой: на заливке, окрашенной полем, иначе не видно, где кончается одно тело и
+  // начинается другое.
+  _buildContours() {
+    this._clear(this.contours);
+    this.contourMats = [];
+    if (!this.clipOn || !this.section) { this._state(); return; }
+    const n = this.clip.normal, c = this.clip.constant, seg = [];
+    const box = new THREE.Box3();
+    for (const it of this.items.values()) {
+      if (!it.mesh.visible) continue;
+      box.expandByObject(it.mesh);
+      const p = it.mesh.geometry.getAttribute('position').array;
+      for (let t = 0; t + 8 < p.length; t += 9) {
+        const s0 = n.x * p[t] + n.y * p[t + 1] + n.z * p[t + 2] + c;
+        const s1 = n.x * p[t + 3] + n.y * p[t + 4] + n.z * p[t + 5] + c;
+        const s2 = n.x * p[t + 6] + n.y * p[t + 7] + n.z * p[t + 8] + c;
+        if ((s0 > 0 && s1 > 0 && s2 > 0) || (s0 < 0 && s1 < 0 && s2 < 0)) continue;
+        const s = [s0, s1, s2], hit = [];
+        for (let e = 0; e < 3; e++) {                       // ребро a→b пересекает плоскость (концы по разные стороны)
+          const a = e, b = (e + 1) % 3, sa = s[a], sb = s[b];
+          if ((sa > 0) === (sb > 0) || sa === sb) continue;
+          const k = sa / (sa - sb), ia = t + 3 * a, ib = t + 3 * b;
+          hit.push(p[ia] + k * (p[ib] - p[ia]), p[ia + 1] + k * (p[ib + 1] - p[ia + 1]), p[ia + 2] + k * (p[ib + 2] - p[ia + 2]));
+        }
+        if (hit.length === 6) seg.push(...hit);
+      }
+    }
+    if (seg.length) {
+      const g = new LineSegmentsGeometry(); g.setPositions(seg);
+      const size = box.isEmpty() ? 1 : box.getSize(new THREE.Vector3()).length();
+      for (const [color, width, order] of [[BG, 5, 6], [INK, 2.2, 7]]) {          // кайма, затем линия
+        const mat = new LineMaterial({ color, linewidth: width, worldUnits: false, depthTest: true, depthWrite: false });
+        mat.resolution.set(this.w || 800, this.h || 600);
+        const m = new LineSegments2(g, mat); m.renderOrder = order;
+        m.userData.shared = order === 7 ? false : true;     // геометрия общая — освобождается один раз
+        m.userData.inPlane = { lift: 0.004 * size };
+        this.contours.add(m); this.contourMats.push(mat);
+      }
+    }
+    this._state();
   }
 
   setSectionColors(rgb) {
@@ -249,7 +297,18 @@ export class Viewer3D {
   // 0…255), onTop}]: ломаные рисуются толстыми линиями (обычная линия WebGL всегда в один пиксель), по ходу
   // через равные промежутки ставятся конусы-стрелки — направление B. onTop — рисовать поверх тел и заливки
   // разреза (так показываются линии, лежащие в плоскости разреза, иначе заливка их прячет). null — убрать.
+  // Стрелки на силовых линиях: size — множитель к обычному размеру, density — к обычной густоте (1 и 1).
+  // Линии не пересчитываются — стрелки заново расставляются по уже построенным линиям; у крупных стрелок
+  // шаг растёт вместе с размером, чтобы конусы не налезали друг на друга.
+  setArrowStyle(size, density) {
+    this.arrowScale = size > 0 ? size : 1;
+    this.arrowDensity = density > 0 ? density : 1;
+    if (this._lineList) this.setFieldLines(this._lineList);
+  }
+
   setFieldLines(list) {
+    this._lineList = list || null;
+    const ks = this.arrowScale || 1, kd = this.arrowDensity || 1;
     this._clear(this.lines);
     this.lineMats = [];
     const box = new THREE.Box3();
@@ -258,9 +317,25 @@ export class Viewer3D {
     for (const data of (list || [])) {
       if (!data || data.offsets.length < 2) continue;
       const { points, offsets, rgb } = data;
-      const gap = 0.09 * size, aLen = 0.022 * size, aRad = 0.007 * size;
+      // Стрелки на разрезе — чаще и мельче объёмных: линии там короткие (петли вокруг магнитов).
+      const gap = (data.onTop ? 0.05 : 0.09) * size * Math.max(1, ks) / kd;
+      const aLen = (data.onTop ? 0.016 : 0.022) * size * ks, aRad = (data.onTop ? 0.0055 : 0.007) * size * ks;
       const seg = [], col = [], at = [], dir = [];
       const q = new THREE.Vector3();
+      // Стрелки прореживаются по пространству: где линии идут густо (у магнитов), стрелка не ставится ближе
+      // 0,45 шага к уже поставленной — иначе конусы сбиваются в кучу и закрывают тела.
+      const rMin = 0.45 * gap, taken = new Map();
+      const free = (x, y, z) => {
+        const i = Math.floor(x / rMin), j = Math.floor(y / rMin), k = Math.floor(z / rMin);
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+          const pts = taken.get((i + a) + ',' + (j + b) + ',' + (k + c));
+          if (pts) for (let t = 0; t < pts.length; t += 3)
+            if ((pts[t] - x) ** 2 + (pts[t + 1] - y) ** 2 + (pts[t + 2] - z) ** 2 < rMin * rMin) return false;
+        }
+        const key = i + ',' + j + ',' + k;
+        if (!taken.has(key)) taken.set(key, []);
+        taken.get(key).push(x, y, z); return true;
+      };
       for (let l = 0; l + 1 < offsets.length; l++) {
         let acc = 0.5 * gap;
         for (let i = offsets[l]; i + 1 < offsets[l + 1]; i++) {
@@ -271,9 +346,12 @@ export class Viewer3D {
           const len = q.length();
           acc += len;
           if (acc >= gap && len > 0) {
-            acc = 0;
-            at.push(0.5 * (points[a] + points[b]), 0.5 * (points[a + 1] + points[b + 1]), 0.5 * (points[a + 2] + points[b + 2]));
-            dir.push(q.x / len, q.y / len, q.z / len);
+            const mx = 0.5 * (points[a] + points[b]), my = 0.5 * (points[a + 1] + points[b + 1]), mz = 0.5 * (points[a + 2] + points[b + 2]);
+            if (free(mx, my, mz)) {                       // место занято — пробуем дальше по линии
+              acc = 0;
+              at.push(mx, my, mz);
+              dir.push(q.x / len, q.y / len, q.z / len);
+            }
           }
         }
       }
@@ -281,20 +359,26 @@ export class Viewer3D {
       if (seg.length) {
         const g = new LineSegmentsGeometry();
         g.setPositions(seg); g.setColors(col);
+        // Линии на разрезе приподняты над заливкой к смотрящему и проверяют глубину: тела перед плоскостью
+        // их закрывают (раньше линии рисовались поверх всего и просвечивали сквозь тела).
         const mat = new LineMaterial({ vertexColors: true, linewidth: 2.2, worldUnits: false,
-          depthTest: !top, depthWrite: !top, transparent: top });
+          depthTest: true, depthWrite: !top, transparent: top });
         mat.resolution.set(this.w || 800, this.h || 600);
         const mesh = new LineSegments2(g, mat);
         mesh.renderOrder = top ? 4 : 0;
+        if (top) mesh.userData.inPlane = { lift: 0.003 * size };
         this.lines.add(mesh);
         this.lineMats.push(mat);
       }
       if (at.length) {
         if (!this._coneGeo) this._coneGeo = new THREE.ConeGeometry(1, 1, 12);
-        const mat = new THREE.MeshLambertMaterial({ color: ARROW, depthTest: !top, depthWrite: !top, transparent: top });
+        const mat = new THREE.MeshLambertMaterial({ color: ARROW, depthTest: true, depthWrite: true });
         const mesh = new THREE.InstancedMesh(this._coneGeo, mat, at.length / 3);
         mesh.userData.shared = true;
         mesh.renderOrder = top ? 5 : 0;
+        // Стрелки линий в плоскости разреза: секущая плоскость их не режет (иначе от конуса остаётся половина
+        // за плоскостью), а весь конус приподнят на свой радиус в сторону смотрящего — на срезанную сторону.
+        if (top) mesh.userData.inPlane = { lift: aRad };
         const M = new THREE.Matrix4(), rot = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
         const p = new THREE.Vector3(), d = new THREE.Vector3(), s = new THREE.Vector3(aRad, aLen, aRad);
         for (let i = 0; i < at.length; i += 3) {
@@ -388,15 +472,21 @@ export class Viewer3D {
 
   _state() {
     const planes = this.clipOn ? [this.clip] : [];
-    for (const g of [this.arrows, this.lines]) {
-      for (const o of g.children) { o.material.clippingPlanes = planes; o.material.needsUpdate = true; }
+    for (const g of [this.arrows, this.lines, this.contours]) {
+      for (const o of g.children) {
+        const ip = o.userData.inPlane;                  // линии в плоскости разреза — не режутся, см. setFieldLines
+        o.material.clippingPlanes = ip ? [] : planes; o.material.needsUpdate = true;
+        if (ip) o.position.copy(this.clip.normal).multiplyScalar(this.clipOn ? -ip.lift : 0);   // нормаль — к видимой стороне
+      }
     }
     for (const [key, it] of this.items) {
       const m = it.mesh.material, sel = key === this.selected;
       const a = (this.arrowKeys && this.arrowKeys.has(key)) ? Math.min(this.opacity, ARROW_BODY_ALPHA) : this.opacity;
       m.transparent = a < 1; m.opacity = a; m.depthWrite = a >= 1;
       m.clippingPlanes = planes; m.emissive.setHex(sel ? 0x0e3a2c : 0x000000); m.needsUpdate = true;
-      it.edges.material.color.setHex(sel ? EDGE_SEL : EDGE); it.edges.material.clippingPlanes = planes;
+      // Пока показаны силовые линии, рёбра тел светлее: на тёмной заливке поля тёмное ребро не видно.
+      it.edges.material.color.setHex(sel ? EDGE_SEL : (this.lines.children.length ? OUTLINE : EDGE));
+      it.edges.material.clippingPlanes = planes;
       it.edges.material.needsUpdate = true;
     }
   }
@@ -443,6 +533,7 @@ export class Viewer3D {
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     for (const o of this.axes.children) if (o.userData.label) this._labelScale(o);   // подписи — постоянного размера
     for (const m of (this.lineMats || [])) m.resolution.set(w, h);   // толщина линий задана в пикселях
+    for (const m of (this.contourMats || [])) m.resolution.set(w, h);
     for (const m of this.probeMats) m.resolution.set(w, h);
     this.render();
   }
@@ -472,6 +563,7 @@ export class Viewer3D {
     this._state();                                                            // рёбра тел
     this._buildBodyAxes();
     this._buildArrows();
+    this._buildContours();                                                    // контур разреза — цветами новой темы
     for (const o of this.lines.children) if (o.isInstancedMesh) o.material.color.setHex(ARROW);   // стрелки силовых линий
     if (this._axesBox !== undefined) this.setCoordAxes(this._axesBox);      // подписи делений — заново
     if (this._probeDef) this.setProbe(this._probeDef);                    // проба — цветом новой темы
